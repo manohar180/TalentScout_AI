@@ -1,0 +1,97 @@
+"""Optional interactive check. Start app.py on 8501 and tests/ui_fixture.py on 8512 first."""
+
+import json
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def main():
+    expect.set_options(timeout=20000)
+    output = Path("tmp/browser")
+    output.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(channel="chrome", headless=True)
+        context = browser.new_context(
+            viewport={"width": 1366, "height": 900}, accept_downloads=True
+        )
+        page = context.new_page()
+        page.set_default_timeout(18000)
+        page.goto("http://127.0.0.1:8501")
+        expect(page.get_by_role("heading", name="TalentScout", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Research market", exact=True)).to_be_visible()
+        page.screenshot(path=output / "landing.png")
+        page.goto("http://127.0.0.1:8512")
+        research = page.get_by_role("button", name="Research market", exact=True)
+        intake = page.get_by_role("textbox", name="What role are you hiring for?")
+        intake.fill("Engineer, Texas")
+        page.get_by_text("Review search plan before fetching", exact=True).click()
+        research.click()
+        answer = page.get_by_role("textbox", name="Your clarification")
+        expect(answer).to_be_visible()
+        url = page.url
+        page.reload()
+        expect(answer).to_be_visible()
+        page.screenshot(path=output / "clarification.png")
+        other = browser.new_context()
+        outsider = other.new_page()
+        outsider.goto(url)
+        expect(
+            outsider.get_by_role("textbox", name="What role are you hiring for?")
+        ).to_be_visible()
+        other.close()
+        answer.fill("Mechanical engineer in Houston, Texas.")
+        page.get_by_role("button", name="Continue", exact=True).click()
+        approve = page.get_by_role("button", name="Approve plan", exact=True)
+        expect(approve).to_be_visible()
+        expect(page.get_by_text("Eligible titles", exact=True)).to_be_visible()
+        expect(page.get_by_role("spinbutton")).to_be_visible()
+        page.screenshot(path=output / "plan.png")
+        approve.click()
+        expect(page.get_by_role("heading", name="Compensation", exact=True)).to_be_visible()
+        expect(page.get_by_text("Relevant ads", exact=True)).to_be_visible()
+        expect(page.get_by_text("Download JSON", exact=True)).to_be_attached()
+        page.screenshot(path=output / "brief.png", full_page=True)
+        payloads = {}
+        for name in ["JSON", "Markdown"]:
+            with page.expect_download() as download:
+                page.get_by_text("Download " + name, exact=True).click()
+            payloads[name] = Path(download.value.path()).read_text(encoding="utf-8")
+        brief = json.loads(payloads["JSON"])
+        assert brief["role"] == "Mechanical engineer" and len(brief["notes"]["searches"]) == 1
+        assert brief["outlook"]["reason"] in payloads["Markdown"]
+        page.reload()
+        expect(page.get_by_role("heading", name="Compensation", exact=True)).to_be_visible()
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.screenshot(path=output / "mobile-brief.png", full_page=True)
+        page.get_by_text("Download JSON", exact=True).scroll_into_view_if_needed()
+        page.screenshot(path=output / "mobile-downloads.png")
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('button')].every(b => b.getBoundingClientRect().right <= innerWidth + 1)"
+        )
+        restart = page.get_by_role("button", name="Start new research", exact=True)
+        restart.click()
+        expect(intake).to_be_visible()
+        page.screenshot(path=output / "mobile-intake.png")
+        for prompt in ["Sparse request", "Provider failure"]:
+            intake.fill(prompt)
+            review = page.get_by_label("Review search plan before fetching")
+            if review.is_checked():
+                page.get_by_text("Review search plan before fetching", exact=True).click()
+            research.click()
+            if prompt == "Sparse request":
+                expect(
+                    page.get_by_text("Only 0 comparable advertised salaries.", exact=False).first
+                ).to_be_visible()
+            else:
+                expect(page.get_by_role("heading", name="Provider unavailable")).to_be_visible()
+            restart.click()
+            expect(intake).to_be_visible()
+        browser.close()
+        print(
+            "Desktop and mobile browser checks passed, including refresh isolation and both downloads."
+        )
+
+
+if __name__ == "__main__":
+    main()

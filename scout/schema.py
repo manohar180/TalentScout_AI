@@ -1,43 +1,65 @@
 """Validated inputs, structured model replies, and the evidence-backed export contract."""
-from typing import Annotated, Literal
+
 from datetime import datetime
+from typing import Annotated, Literal
+
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Confidence = Literal["High", "Medium", "Low"]
 Period = Literal["year", "month", "week", "day", "hour"]
-Status = Literal["running", "needs_input", "unsupported_country", "cancelled", "no_results",
-                 "provider_unavailable", "analysis_failed", "completed", "completed_with_limitations"]
+Geography = Literal["locality", "region", "country"]
+Status = Literal[
+    "running",
+    "needs_input",
+    "unsupported_country",
+    "cancelled",
+    "no_results",
+    "provider_unavailable",
+    "analysis_failed",
+    "completed",
+    "completed_with_limitations",
+]
+
 
 class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
 
 class HiringRequest(Model):
     role: Text | None
     location: Text | None
     country: str | None
+    geography: Geography = "locality"
+    max_age_days: int | None = Field(default=None, ge=1, le=3650)
     constraints: list[Text] = Field(default_factory=list, max_length=12)
     currency: str | None = None
     assumptions: list[Text] = Field(default_factory=list, max_length=6)
     questions: list[Text] = Field(default_factory=list, max_length=3)
 
+
 class Exchange(Model):
     questions: list[str]
     answer: str
 
+
 class Titles(Model):
     equivalents: list[Text] = Field(max_length=4)
+
 
 class SearchPlan(Model):
     titles: list[Text] = Field(min_length=1, max_length=5)
     target: int = Field(ge=1, le=300)
     days: int = Field(ge=1, le=60)
 
+
 class SearchQuery(Model):
     title: Text
     location: Text
+    geography: Geography = "locality"
     country: Annotated[str, StringConstraints(pattern="^[a-z]{2}$")]
     days: int = Field(ge=1, le=60)
+
 
 class JobPosting(Model):
     id: str
@@ -56,10 +78,12 @@ class JobPosting(Model):
     currency: str | None = None
     period: Period | None = None
 
+
 class SkillEvidence(Model):
     term: Text
     excerpt: Annotated[str, StringConstraints(min_length=1, max_length=240)]
     kind: Literal["skill", "qualification", "licence", "certification"]
+
 
 class PostingAnalysis(Model):
     id: str
@@ -67,24 +91,33 @@ class PostingAnalysis(Model):
     reason: Text
     skills: list[SkillEvidence] = Field(max_length=12)
 
+
 class Batch(Model):
     results: list[PostingAnalysis]
 
+
 class Selection(Model):
     metric_ids: list[str] = Field(min_length=1, max_length=5)
+
 
 class Insight(Model):
     metric_id: str
     finding: str
     confidence: Confidence
     ids: list[str]
+    supporting_count: int = Field(ge=0)
     denominator: int = Field(ge=0)
 
     @model_validator(mode="after")
     def check_counts(self):
-        if len(set(self.ids)) != len(self.ids) or len(self.ids) > self.denominator:
+        if (
+            self.supporting_count != len(self.ids)
+            or len(set(self.ids)) != len(self.ids)
+            or len(self.ids) > self.denominator
+        ):
             raise ValueError("Invalid supporting count")
         return self
+
 
 class CompensationMetrics(Model):
     currency: str | None
@@ -97,6 +130,7 @@ class CompensationMetrics(Model):
     median: float | None
     q75: float | None
 
+
 class MarketMetrics(Model):
     relevant_ids: list[str]
     analysed: int
@@ -108,16 +142,19 @@ class MarketMetrics(Model):
     titles: dict[str, list[str]]
     compensation: CompensationMetrics
 
+
 class Recommendation(Model):
     title: str
     salary_band: tuple[float, float] | None
     salary_reason: str
     skills: list[str]
 
+
 class HiringOutlook(Model):
     category: Literal["Favourable", "Competitive", "Hard to fill"]
     reason: str
     confidence: Confidence
+
 
 class SearchLog(Model):
     query: SearchQuery
@@ -129,6 +166,7 @@ class SearchLog(Model):
     added: int
     error: str | None = None
 
+
 class RunNotes(Model):
     original: str
     exchanges: list[Exchange]
@@ -137,6 +175,7 @@ class RunNotes(Model):
     warnings: list[str]
     unique: int
     analysed: int
+
 
 class MarketBrief(Model):
     role: str

@@ -1,119 +1,238 @@
 """Compose a client brief using validated evidence IDs. Render all formats from MarketBrief."""
+
 import re
+
 from .schema import HiringOutlook, Insight, MarketBrief, MarketMetrics, Recommendation, RunNotes
 
-def strength(count, quality=1.0):
-    if count < 15 or quality < .6:
-        return "Low"
-    return "High" if count >= 50 and quality >= .85 else "Medium"
 
-def outlook(metrics,quality):
+def strength(count, quality=1.0):
+    if count < 15 or quality < 0.6:
+        return "Low"
+    return "High" if count >= 50 and quality >= 0.85 else "Medium"
+
+
+def outlook(metrics, quality):
     n = len(metrics.relevant_ids)
-    recent = len(metrics.age_groups["0–7 days"])
+    recent = len(metrics.age_groups["Under 7 days"])
     employers = len(metrics.employers)
-    known = sum(map(len,metrics.employers.values()))
-    dated = n-len(metrics.age_groups["Unknown or future"])
-    confidence = strength(n,min(quality,known/max(1,n),dated/max(1,n)))
-    if n<30 or confidence=="Low":
-        return HiringOutlook(category="Competitive",confidence="Low",
-            reason="Use a competitive planning assumption because the sample gives limited evidence of hiring difficulty.")
-    if employers>=15 and recent/n>=.5:
-        category,reason = "Hard to fill",f"{employers} employers are advertising and {recent} of {n} relevant ads appeared in the last week."
-    elif employers<=5 and recent/n<=.2:
-        category,reason = "Favourable",f"Observed advertiser competition is concentrated among {employers} employers, with {recent} of {n} ads posted in the last week."
+    known = sum(map(len, metrics.employers.values()))
+    dated = n - len(metrics.age_groups["Unknown or future"])
+    confidence = strength(n, min(quality, known / max(1, n), dated / max(1, n)))
+    if n < 30 or confidence == "Low":
+        return HiringOutlook(
+            category="Competitive",
+            confidence="Low",
+            reason="Use a competitive planning assumption because the sample gives limited evidence of hiring difficulty.",
+        )
+    if employers >= 15 and recent / n >= 0.5:
+        category, reason = (
+            "Hard to fill",
+            f"{employers} employers are advertising and {recent} of {n} relevant ads appeared in the last week.",
+        )
+    elif employers <= 5 and recent / n <= 0.2:
+        category, reason = (
+            "Favourable",
+            f"Observed advertiser competition is concentrated among {employers} employers, with {recent} of {n} ads posted in the last week.",
+        )
     else:
-        category,reason = "Competitive",f"The sample spans {employers} employers with {recent} of {n} relevant ads posted in the last week."
-    return HiringOutlook(category=category,reason=reason,confidence=confidence)
+        category, reason = (
+            "Competitive",
+            f"The sample spans {employers} employers with {recent} of {n} relevant ads posted in the last week.",
+        )
+    return HiringOutlook(category=category, reason=reason, confidence=confidence)
+
 
 def make_brief(state, brain):
     m = MarketMetrics.model_validate(state["metrics"])
     request = state["request"]
     n = len(m.relevant_ids)
     unique = len(state["postings"])
-    quality = (m.analysed-m.unknown)/max(1,unique)
+    quality = (m.analysed - m.unknown) / max(1, unique)
     warnings = list(state["warnings"])
-    if warnings or len({log["query"]["days"] for log in state["logs"]})>1:
-        quality = min(quality,.84)
+    if warnings or len({log["query"]["days"] for log in state["logs"]}) > 1:
+        quality = min(quality, 0.84)
     pay = m.compensation
     candidates = {}
+
     def add(key, finding, ids, denominator, confidence=None):
-        candidates[key] = Insight(metric_id=key,finding=finding,ids=ids,denominator=denominator,
-                                  confidence=confidence or strength(len(ids),quality))
-    add("demand",f"{n} distinct advertisements met the hiring criteria.",m.relevant_ids,unique)
-    recent = m.age_groups["0–7 days"]
-    add("recent",f"{len(recent)} of {n} relevant ads were posted in the last week.",recent,n,
-        strength(len(recent),min(quality,1-len(m.age_groups["Unknown or future"])/max(1,n))))
-    for i,(name,ids) in enumerate(list(m.employers.items())[:3]):
-        add(f"employer.{i}",f"{name} advertised {len(ids)} of the {n} relevant postings.",ids,n)
-    for i,(name,ids) in enumerate(list(m.skills.items())[:5]):
-        add(f"skill.{i}",f"{name} appeared in {len(ids)} of {len(m.description_ids)} available relevant descriptions.",
-            ids,len(m.description_ids),strength(len(ids),min(quality,len(m.description_ids)/max(1,n))))
+        candidates[key] = Insight(
+            metric_id=key,
+            finding=finding,
+            ids=ids,
+            supporting_count=len(ids),
+            denominator=denominator,
+            confidence=confidence or strength(len(ids), quality),
+        )
+
+    add("demand", f"{n} distinct advertisements met the hiring criteria.", m.relevant_ids, unique)
+    recent = m.age_groups["Under 7 days"]
+    add(
+        "recent",
+        f"{len(recent)} of {n} relevant ads were posted in the last week.",
+        recent,
+        n,
+        strength(len(recent), min(quality, 1 - len(m.age_groups["Unknown or future"]) / max(1, n))),
+    )
+    for i, (name, ids) in enumerate(list(m.employers.items())[:3]):
+        add(f"employer.{i}", f"{name} advertised {len(ids)} of the {n} relevant postings.", ids, n)
+    for i, (name, ids) in enumerate(list(m.skills.items())[:5]):
+        add(
+            f"skill.{i}",
+            f"{name} appeared in {len(ids)} of {len(m.description_ids)} available relevant descriptions.",
+            ids,
+            len(m.description_ids),
+            strength(len(ids), min(quality, len(m.description_ids) / max(1, n))),
+        )
     k = len(pay.midpoints)
-    salary_conf = ("High" if k>=50 and pay.comparable_coverage>=.4 and quality>=.85
-                   else "Medium" if k>=15 and pay.comparable_coverage>=.15 and quality>=.6 else "Low")
-    finding = (f"Median advertised salary midpoint was {pay.median:,.2f} {pay.currency} per {pay.period} "
-               f"across {k} comparable ads.") if k else "The sample contained no comparable advertised pay."
-    add("salary",finding,list(pay.midpoints),n,salary_conf)
+    salary_conf = (
+        "High"
+        if k >= 50 and pay.comparable_coverage >= 0.4 and quality >= 0.85
+        else "Medium"
+        if k >= 15 and pay.comparable_coverage >= 0.15 and quality >= 0.6
+        else "Low"
+    )
+    finding = (
+        (
+            f"Median advertised salary midpoint was {pay.median:,.2f} {pay.currency} per {pay.period} "
+            f"across {k} comparable ads."
+        )
+        if k
+        else "The sample contained no comparable advertised pay."
+    )
+    add("salary", finding, list(pay.midpoints), n, salary_conf)
     try:
-        order = brain.select({k:v.finding for k,v in candidates.items()})
-        if not order or set(order)-candidates.keys():
+        order = brain.select({k: v.finding for k, v in candidates.items()})
+        if not order or set(order) - candidates.keys():
             raise ValueError("Invalid selection")
     except Exception:
-        order = ["demand","salary","skill.0","employer.0","recent"]
+        order = ["demand", "salary", "skill.0", "employer.0", "recent"]
         warnings.append("The model could not order findings. The standard evidence order was used.")
     insights = [candidates[k] for k in dict.fromkeys(order) if k in candidates]
-    title = next(iter(m.titles),request["role"])
-    rec = Recommendation(title=title,skills=list(m.skills)[:3],
-        salary_band=(pay.q25,pay.q75) if k>=5 else None,
-        salary_reason=(f"Middle half of {k} comparable advertised midpoints in {pay.currency} per {pay.period}."
-                       if k>=5 else f"Only {k} comparable advertised salaries. Five are required to suggest a band."))
-    assumptions = [*request.get("assumptions",[]),*request.get("constraints",[]),
+    title = next(iter(m.titles), request["role"])
+    rec = Recommendation(
+        title=title,
+        skills=list(m.skills)[:3],
+        salary_band=(pay.q25, pay.q75) if k >= 5 else None,
+        salary_reason=(
+            f"Middle half of {k} comparable advertised midpoints in {pay.currency} per {pay.period}."
+            if k >= 5
+            else f"Only {k} comparable advertised salaries. Five are required to suggest a band."
+        ),
+    )
+    assumptions = [
+        *request.get("assumptions", []),
+        *request.get("constraints", []),
         "One Adzuna sample of advertisements. Candidate supply and actual vacancies are unobserved.",
         "Skills reflect available snippets. An omitted mention may appear in the full description.",
-        "Pay uses a single currency and period. No imputation, currency conversion or annualisation."]
-    if n < min(state["plan"]["target"],state["minimum"]):
+        "Pay uses a single currency and period. No imputation, currency conversion or annualisation.",
+    ]
+    if n < min(state["plan"]["target"], state["minimum"]):
         warnings.append("The search ended below the minimum relevant sample.")
-    if k<5:
+    if k < 5:
         warnings.append(rec.salary_reason)
     if m.unknown:
         warnings.append(f"{m.unknown} analysed postings had uncertain relevance.")
-    notes = RunNotes(original=state["original"],exchanges=state["exchanges"],assumptions=assumptions,
-        searches=state["logs"],warnings=list(dict.fromkeys(warnings)),unique=unique,analysed=m.analysed)
-    return MarketBrief(role=request["role"],location=request["location"],as_of=state["as_of"],
-        summary=(f"The Adzuna sample contained {n} relevant advertisements for {request['role']} in "
-                 f"{request['location']}, spanning {len(m.employers)} named employers. "
-                 f"{len(pay.disclosed_ids)} of those advertisements disclosed pay, and {k} contributed "
-                 "to the comparable salary distribution."),insights=insights,recommendation=rec,
-        outlook=outlook(m,quality),metrics=m,notes=notes)
+    notes = RunNotes(
+        original=state["original"],
+        exchanges=state["exchanges"],
+        assumptions=assumptions,
+        searches=state["logs"],
+        warnings=list(dict.fromkeys(warnings)),
+        unique=unique,
+        analysed=m.analysed,
+    )
+    return MarketBrief(
+        role=request["role"],
+        location=request["location"],
+        as_of=state["as_of"],
+        summary=(
+            f"The Adzuna sample contained {n} relevant advertisements for {request['role']} in "
+            f"{request['location']}, spanning {len(m.employers)} named employers. "
+            f"{len(pay.disclosed_ids)} of those advertisements disclosed pay, and {k} contributed "
+            "to the comparable salary distribution."
+        ),
+        insights=insights,
+        recommendation=rec,
+        outlook=outlook(m, quality),
+        metrics=m,
+        notes=notes,
+    )
+
 
 def escape(value):
     # Treat request, employer and model text as plain text in Markdown destinations.
-    return re.sub(r"([\\\x60*_{}\[\]()<>#!|~])",r"\\\1",str(value).replace("\n"," "))
+    return re.sub(r"([\\\x60*_{}\[\]()<>#!|~])", r"\\\1", str(value).replace("\n", " "))
+
 
 def markdown(b: MarketBrief) -> str:
-    m,p,r = b.metrics,b.metrics.compensation,b.recommendation
-    lines = [f"# {escape(b.role)} · {escape(b.location)}",f"As of {b.as_of.date()} UTC",
-        escape(b.summary),"## Hiring outlook",f"**{b.outlook.category}** · {b.outlook.confidence} confidence. {escape(b.outlook.reason)}",
-        "## Findings", "\n".join(f"- {escape(i.finding)} {i.confidence} confidence ({len(i.ids)}/{i.denominator})." for i in b.insights),
-        "## Compensation",f"Confirmed disclosure {p.disclosure_rate:.1%} ({len(p.disclosed_ids)}/{len(m.relevant_ids)}). "
-        f"Comparable coverage {p.comparable_coverage:.1%} ({len(p.midpoints)}/{len(m.relevant_ids)})."]
+    m, p, r = b.metrics, b.metrics.compensation, b.recommendation
+    lines = [
+        f"# {escape(b.role)} · {escape(b.location)}",
+        f"As of {b.as_of.date()} UTC",
+        escape(b.summary),
+        "## Hiring outlook",
+        f"**{b.outlook.category}** · {b.outlook.confidence} confidence. {escape(b.outlook.reason)}",
+        "## Findings",
+        "\n".join(
+            f"- {escape(i.finding)} {i.confidence} confidence ({len(i.ids)}/{i.denominator})."
+            for i in b.insights
+        ),
+        "## Compensation",
+        f"Confirmed disclosure {p.disclosure_rate:.1%} ({len(p.disclosed_ids)}/{len(m.relevant_ids)}). "
+        f"Comparable coverage {p.comparable_coverage:.1%} ({len(p.midpoints)}/{len(m.relevant_ids)}).",
+    ]
     if p.median is not None:
-        lines.append(f"Advertised midpoint distribution ({p.currency}/{p.period}) · P25 {p.q25:,.2f} · Median {p.median:,.2f} · P75 {p.q75:,.2f}.")
-    lines.extend(["## Recommendations",f"Suggested title · {escape(r.title)}",
-        "Lead with · "+(", ".join(map(escape,r.skills)) or "Insufficient skill evidence."),
-        ("Suggested band · "+f"{r.salary_band[0]:,.2f}–{r.salary_band[1]:,.2f}. " if r.salary_band else "")+r.salary_reason,
-        "## Observed skills", "\n".join(f"- {escape(k)} · {len(v)}/{len(m.description_ids)} descriptions" for k,v in list(m.skills.items())[:10]) or "No verified mentions.",
-        "## Hiring employers","\n".join(f"- {escape(k)} · {len(v)} ads" for k,v in list(m.employers.items())[:10]) or "No named employers.",
-        "## Posting ages",", ".join(f"{k} · {len(v)}" for k,v in m.age_groups.items()),
-        "## Run notes",f"Request · {escape(b.notes.original)}",f"{b.notes.analysed} analysed / {b.notes.unique} unique advertisements."])
+        lines.append(
+            f"Advertised midpoint distribution ({p.currency}/{p.period}) · P25 {p.q25:,.2f} · Median {p.median:,.2f} · P75 {p.q75:,.2f}."
+        )
+    lines.extend(
+        [
+            "## Recommendations",
+            f"Suggested title · {escape(r.title)}",
+            "Lead with · " + (", ".join(map(escape, r.skills)) or "Insufficient skill evidence."),
+            (
+                "Suggested band · " + f"{r.salary_band[0]:,.2f}–{r.salary_band[1]:,.2f}. "
+                if r.salary_band
+                else ""
+            )
+            + r.salary_reason,
+            "## Observed skills",
+            "\n".join(
+                f"- {escape(k)} · {len(v)}/{len(m.description_ids)} descriptions"
+                for k, v in list(m.skills.items())[:10]
+            )
+            or "No verified mentions.",
+            "## Hiring employers",
+            "\n".join(f"- {escape(k)} · {len(v)} ads" for k, v in list(m.employers.items())[:10])
+            or "No named employers.",
+            "## Posting ages",
+            ", ".join(f"{k} · {len(v)}" for k, v in m.age_groups.items()),
+            "## Run notes",
+            f"Request · {escape(b.notes.original)}",
+            f"{b.notes.analysed} analysed / {b.notes.unique} unique advertisements.",
+        ]
+    )
     for exchange in b.notes.exchanges:
-        lines.extend(["Questions · "+escape(" ".join(exchange.questions)),"Answer · "+escape(exchange.answer)])
+        lines.extend(
+            [
+                "Questions · " + escape(" ".join(exchange.questions)),
+                "Answer · " + escape(exchange.answer),
+            ]
+        )
     for log in b.notes.searches:
-        lines.append(f"Round {log.round}, page {log.page} · {escape(log.query.title)} · {escape(log.query.location)} · "
-                     f"{log.query.days} days · provider matches {log.matches if log.matches is not None else 'unavailable'} · "
-                     f"{log.retrieved} retrieved / {log.valid} valid / {log.added} new. {log.error or ''}")
-    lines.extend([*map(escape,b.notes.assumptions),*map(escape,b.notes.warnings),"## Evidence references"])
+        lines.append(
+            f"Round {log.round}, page {log.page} · {escape(log.query.title)} · {escape(log.query.location)} · "
+            f"{log.query.days} days · provider matches {log.matches if log.matches is not None else 'unavailable'} · "
+            f"{log.retrieved} retrieved / {log.valid} valid / {log.added} new. {log.error or ''}"
+        )
+    lines.extend(
+        [
+            *map(escape, b.notes.assumptions),
+            *map(escape, b.notes.warnings),
+            "## Evidence references",
+        ]
+    )
     for i in b.insights:
-        lines.append(f"{escape(i.metric_id)} · "+(", ".join(i.ids) or "No supporting postings."))
+        lines.append(f"{escape(i.metric_id)} · " + (", ".join(i.ids) or "No supporting postings."))
     lines.append(f"Source · [{b.source}]({b.source_url})")
-    return "\n\n".join(lines)+"\n"
+    return "\n\n".join(lines) + "\n"
