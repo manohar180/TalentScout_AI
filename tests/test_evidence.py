@@ -112,6 +112,7 @@ def test_dedup_and_dirty_data():
         b.model_copy(update={"description": desc})
     )
     assert safe_url("javascript:alert(1)") == ""
+    assert safe_url("https://example.org/job/1?app_key=private-placeholder") == ""
     assert normalise(row(1, created="bad", company=None, description=None), "us").created is None
     assert normalise({"title": "no stable identifier"}, "us") is None
 
@@ -161,3 +162,23 @@ def test_outlook_rules(n, employers, recent, expected):
 )
 def test_confidence(count, quality, expected):
     assert strength(count, quality) == expected
+
+
+def test_dominant_employer_and_pay_coverage_are_visible():
+    rows = [
+        row(i, company={"display_name": "Single employer"}, description="Salary: USD 25/hour.")
+        for i in range(55)
+    ]
+    runner, brain, _ = fixture_runner(rows, target=55, page_size=50)
+    brain.select = lambda candidates: ["salary"]
+    brief = begin(runner).values["brief"]
+    assert brief["insights"][0]["confidence"] == "Medium"
+    assert any("over half" in w for w in brief["notes"]["warnings"])
+    brief["metrics"]["compensation"]["comparable_coverage"] = 0.2
+    with pytest.raises(ValidationError, match="Inconsistent pay coverage"):
+        MarketBrief.model_validate(brief)
+
+
+def test_observed_generic_title_cannot_replace_requested_specialty():
+    runner, _, _ = fixture_runner([row(1, title="Coordinator")], target=1)
+    assert begin(runner).values["brief"]["recommendation"]["title"] == "Care coordinator"

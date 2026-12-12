@@ -19,7 +19,7 @@ REQUIRED = ("GOOGLE_API_KEY", "ADZUNA_APP_ID", "ADZUNA_APP_KEY")
 
 
 def configuration():
-    values = {**dotenv_values(ROOT / ".env"), **os.environ}
+    values = {**dotenv_values(ROOT / ".env", encoding="utf-8-sig"), **os.environ}
     return {k: values.get(k, "") for k in (*REQUIRED, "GEMINI_MODEL", "ANALYSIS_WORKERS")}
 
 
@@ -65,8 +65,13 @@ def live_runner(config):
     limits = Limits(workers=config.get("ANALYSIS_WORKERS") or 1)
     folder = ROOT / ".local"
     folder.mkdir(exist_ok=True)
+    try:
+        brain = Gemini(config["GOOGLE_API_KEY"], config["GEMINI_MODEL"] or "gemini-3.5-flash-lite")
+    except Exception:
+        raise ValueError(
+            "Gemini client setup failed. Check the local model and key settings."
+        ) from None
     saver = SqliteSaver(sqlite3.connect(folder / "research.sqlite", check_same_thread=False))
-    brain = Gemini(config["GOOGLE_API_KEY"], config["GEMINI_MODEL"] or "gemini-3.5-flash-lite")
     return Runner(
         build_graph(brain, Adzuna(config["ADZUNA_APP_ID"], config["ADZUNA_APP_KEY"]), saver, limits)
     )

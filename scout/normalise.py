@@ -33,7 +33,10 @@ def safe_url(value) -> str:
         p = urlsplit(clean(value, 2000))
         if p.scheme not in {"http", "https"} or not p.hostname or p.username or p.password:
             return ""
-        query = [(k, v) for k, v in parse_qsl(p.query) if not k.lower().startswith("utm_")]
+        params = parse_qsl(p.query)
+        if any(k.casefold() in {"app_id", "app_key", "api_key", "access_token"} for k, _ in params):
+            return ""
+        query = [(k, v) for k, v in params if not k.lower().startswith("utm_")]
         return urlunsplit((p.scheme.lower(), p.netloc.lower(), p.path, urlencode(query), ""))
     except ValueError:
         return ""

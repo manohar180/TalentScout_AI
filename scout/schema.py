@@ -194,6 +194,27 @@ class MarketBrief(Model):
     def verify(self):
         ids = set(self.metrics.relevant_ids)
         pay = self.metrics.compensation
+        groups = [
+            *self.metrics.age_groups.values(),
+            *self.metrics.employers.values(),
+            *self.metrics.skills.values(),
+            *self.metrics.titles.values(),
+            self.metrics.description_ids,
+            pay.disclosed_ids,
+        ]
+        if any(set(group) - ids or len(group) != len(set(group)) for group in groups):
+            raise ValueError("A metric references duplicate or unknown evidence")
+        if len(ids) != len(self.metrics.relevant_ids) or not ids:
+            raise ValueError("A completed report requires a nonempty unique sample")
+        ages = [pid for group in self.metrics.age_groups.values() for pid in group]
+        if set(ages) != ids or len(ages) != len(ids):
+            raise ValueError("Age buckets must partition the relevant sample")
+        if (
+            set(pay.midpoints) - set(pay.disclosed_ids)
+            or pay.disclosure_rate != len(pay.disclosed_ids) / len(ids)
+            or pay.comparable_coverage != len(pay.midpoints) / len(ids)
+        ):
+            raise ValueError("Inconsistent pay coverage")
         if any(set(i.ids) - ids for i in self.insights) or set(pay.midpoints) - ids:
             raise ValueError("Unknown evidence ID")
         expected = (pay.q25, pay.q75) if len(pay.midpoints) >= 5 else None

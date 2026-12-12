@@ -49,6 +49,9 @@ def make_brief(state, brain):
     unique = len(state["postings"])
     quality = (m.analysed - m.unknown) / max(1, unique)
     warnings = list(state["warnings"])
+    known_employers = sum(map(len, m.employers.values()))
+    if known_employers >= 15 and max(map(len, m.employers.values())) > known_employers / 2:
+        warnings.append("One named employer supplied over half of the employer-attributed sample.")
     if warnings or len({log["query"]["days"] for log in state["logs"]}) > 1:
         quality = min(quality, 0.84)
     pay = m.compensation
@@ -108,7 +111,8 @@ def make_brief(state, brain):
         order = ["demand", "salary", "skill.0", "employer.0", "recent"]
         warnings.append("The model could not order findings. The standard evidence order was used.")
     insights = [candidates[k] for k in dict.fromkeys(order) if k in candidates]
-    title = next(iter(m.titles), request["role"])
+    approved = {t.casefold() for t in state["plan"]["titles"]}
+    title = next((t for t in m.titles if t.casefold() in approved), request["role"])
     rec = Recommendation(
         title=title,
         skills=list(m.skills)[:3],

@@ -66,8 +66,13 @@ def main():
         page.screenshot(path=output / "mobile-brief.png", full_page=True)
         page.get_by_text("Download JSON", exact=True).scroll_into_view_if_needed()
         page.screenshot(path=output / "mobile-downloads.png")
-        assert page.evaluate(
-            "document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('button')].every(b => b.getBoundingClientRect().right <= innerWidth + 1)"
+        dimensions = page.evaluate("""() => ({
+            width: innerWidth, content: document.documentElement.scrollWidth,
+            clipped: [...document.querySelectorAll('button')].filter(b => b.getBoundingClientRect().right > innerWidth + 1)
+                .map(b => [b.getAttribute('aria-label'),b.textContent,b.getBoundingClientRect().right,b.outerHTML.slice(0,250)])
+        })""")
+        assert dimensions["content"] <= dimensions["width"] and not dimensions["clipped"], (
+            dimensions
         )
         restart = page.get_by_role("button", name="Start new research", exact=True)
         restart.click()
