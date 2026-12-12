@@ -30,6 +30,7 @@ COUNTRIES = {
 
 
 class Limits(Model):
+    analysis_batch_size: int = Field(default=9, ge=1, le=12)
     workers: int = Field(default=1, ge=1, le=2)
     target: int = Field(default=100, ge=1, le=300)
     sufficient: int = Field(default=30, ge=1, le=300)

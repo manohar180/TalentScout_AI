@@ -124,7 +124,14 @@ def reprocess(case, dest, folder=ROOT / ".local"):
         elif p["disclosed"] and not p.get("period"):
             p["currency"] = p.get("currency") or LOCAL_CURRENCY.get(req["country"])
     scoped, warnings = scoped_analyses(state)
-    metrics = aggregate(state["postings"], scoped, state["as_of"], req.get("currency"), req["role"])
+    metrics = aggregate(
+        state["postings"],
+        scoped,
+        state["as_of"],
+        req.get("currency"),
+        req["role"],
+        country=req["country"],
+    )
     if not metrics.relevant_ids:
         raise ValueError("No confirmed evidence available.")
     note = "Offline recalculation from the original saved postings and model classifications. Updated skill, pay and reporting rules. Original provider bounds may be unavailable. No new retrieval or model evaluation."

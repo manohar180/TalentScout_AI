@@ -4,11 +4,14 @@ from html import escape as safe
 import streamlit as st
 from streamlit.web.server.starlette.starlette_app_utils import decode_xsrf_token_string
 
+from .analytics import advertised_pay
 from .graph import start_state
 from .normalise import LOCAL_CURRENCY
+from .pay import pay_label
+from .reliability import MAX_CALLS, MAX_RETRIES, MESSAGES
 from .report import escape, markdown
 from .runtime import REQUIRED, browser_thread, configuration, live_runner
-from .schema import DISPLAY_MINIMUM, MarketBrief
+from .schema import DISPLAY_MINIMUM, JobPosting, MarketBrief
 
 
 @st.cache_resource
@@ -84,6 +87,8 @@ def evidence(b, postings, analyses):
         ("Age", m.age_groups),
     ]:
         choices.update({f"{category} · {k}": ids for k, ids in groups.items() if ids})
+    if m.compensation.observations:
+        choices["Original advertised amounts"] = list(m.compensation.observations)
     choices["All relevant postings"] = m.relevant_ids
     finding = st.selectbox("View supporting postings", list(choices))
     ids = choices[finding]
@@ -110,7 +115,9 @@ def evidence(b, postings, analyses):
         for name, quotes in m.skill_evidence.items():
             if pid in quotes:
                 st.text(f"{name} · “{quotes[pid]}”")
-        if pid in m.compensation.pay_evidence:
+        if pid in m.compensation.observations:
+            st.text("Advertised pay · " + m.compensation.observations[pid].display)
+        elif pid in m.compensation.pay_evidence:
             st.text(m.compensation.pay_evidence[pid])
         for skill in a["skills"]:
             if m.skill_evidence and skill["kind"] not in {
@@ -122,8 +129,10 @@ def evidence(b, postings, analyses):
                 continue
             st.text(f"{skill['kind'].capitalize()} · {skill['term']}  —  “{skill['excerpt']}”")
         if pid in m.compensation.midpoints:
-            st.write(
-                f"Comparable midpoint · {m.compensation.currency} {m.compensation.midpoints[pid]:,.2f} per {m.compensation.period}"
+            midpoint = m.compensation.midpoints[pid]
+            st.text(
+                "Comparable midpoint · "
+                + pay_label(midpoint, midpoint, m.compensation.currency, m.compensation.period)
             )
         if b.source_url:
             st.html(
@@ -133,7 +142,24 @@ def evidence(b, postings, analyses):
                 st.link_button("Open source posting", p["url"])
 
 
+def restore_pay(b: MarketBrief, postings: dict):
+    """Expose retained bounds from older checkpoints without changing historical statistics."""
+    pay = b.metrics.compensation
+    if "observations" not in pay.model_fields_set:
+        pay.observations = advertised_pay(
+            [
+                JobPosting.model_validate(postings[pid])
+                for pid in pay.disclosed_ids
+                if pid in postings
+            ]
+        )
+    if b.notes.searches and not pay.market_currency:
+        pay.market_currency = LOCAL_CURRENCY.get(b.notes.searches[0].query.country)
+    return b
+
+
 def results(b: MarketBrief, postings: dict, analyses: dict):
+    b = restore_pay(b, postings)
     m, r, notes = b.metrics, b.recommendation, b.notes
     p = m.compensation
     n, d, k = len(m.relevant_ids), len(m.description_ids), len(p.midpoints)
@@ -160,7 +186,7 @@ def results(b: MarketBrief, postings: dict, analyses: dict):
         "Report section", sections, default=sections[0], label_visibility="collapsed", required=True
     )
     if section == "Overview":
-        st.write(escape(b.summary))
+        st.write(escape(b.summary).replace("$", r"\$"))
         metrics(
             [
                 ("Relevant postings", n),
@@ -182,9 +208,19 @@ def results(b: MarketBrief, postings: dict, analyses: dict):
             "**Lead skills**  ·  "
             + escape(", ".join(r.skills) or r.skills_reason.split("Lead skills require")[0])
         )
-        st.write("**Pay guidance**  ·  " + (band(b) if r.salary_band else r.salary_reason))
+        st.write(
+            "**Pay guidance**  ·  "
+            + (p.display["band"].replace("$", r"\$") if r.salary_band else r.salary_reason)
+        )
+        if not k and 0 < len(p.observations) <= 3:
+            for obs in p.observations.values():
+                st.text(f"{obs.employer or 'Employer unavailable'} · {obs.display}")
+        if p.currency_note:
+            st.caption(p.currency_note)
     elif section == "Compensation":
         st.subheader("Advertised pay")
+        if p.currency_note:
+            st.info(p.currency_note)
         st.write(
             f"{len(p.disclosed_ids)} of {n} postings disclosed pay ({p.disclosure_rate:.1%}). {k} of {n} were comparable ({p.comparable_coverage:.1%})."
         )
@@ -194,11 +230,11 @@ def results(b: MarketBrief, postings: dict, analyses: dict):
             )
             metrics(
                 [
-                    (label, money(x, p.currency))
+                    (label, p.display[x])
                     for label, x in [
-                        ("25th percentile", p.q25),
-                        ("Median", p.median),
-                        ("75th percentile", p.q75),
+                        ("25th percentile", "q25"),
+                        ("Median", "median"),
+                        ("75th percentile", "q75"),
                     ]
                 ]
             )
@@ -213,8 +249,12 @@ def results(b: MarketBrief, postings: dict, analyses: dict):
                 f"{len(p.unknown_prediction_ids)} provider amounts had unverified prediction status."
             )
         if r.salary_band:
-            st.write("**Suggested band** · " + band(b))
+            st.write("**Suggested band** · " + p.display["band"].replace("$", r"\$"))
         st.write(r.salary_reason)
+        if p.observations:
+            st.write("**Original advertised amounts**")
+            for obs in p.observations.values():
+                st.text(f"{obs.employer or 'Employer unavailable'} · {obs.display}")
         if p.exclusions:
             st.write("**Why some disclosed amounts could not be compared**")
             for reason, ids in p.exclusions.items():
@@ -287,23 +327,6 @@ def results(b: MarketBrief, postings: dict, analyses: dict):
             st.write(escape(friendly(item)))
 
 
-def money(amount, currency):
-    if currency == "INR":
-        whole, decimal = f"{amount:.2f}".split(".")
-        tail = whole[-3:]
-        prefix = whole[:-3]
-        while prefix:
-            tail = prefix[-2:] + "," + tail
-            prefix = prefix[:-2]
-        return f"₹{tail}.{decimal}"
-    return f"{currency} {amount:,.2f}"
-
-
-def band(b):
-    p = b.metrics.compensation
-    return f"{money(p.q25, p.currency)} – {money(p.q75, p.currency)} per {p.period}"
-
-
 def friendly(message):
     for term, summary in [
         ("400", "The jobs service rejected this search. Check the location and keywords."),
@@ -335,6 +358,28 @@ def draft(original, exchanges):
 def reset(value=""):
     st.session_state.request_text = value
     st.query_params.clear()
+
+
+def analysis_message(state):
+    n = len(state.get("postings", {}))
+    done = len(state.get("analyses", {}))
+    if not n:
+        return (
+            "No job advertisements returned"
+            if state.get("status") == "no_results"
+            else "Analysis unavailable"
+        )
+    if done == n:
+        return (
+            "No confirmed matches"
+            if state.get("status") == "analysis_failed"
+            else "No relevant jobs found"
+        )
+    return (
+        f"We retrieved {n} unique job postings, but the analysis service could not process them."
+        if not done
+        else f"Partial analysis. The model processed {done} of {n} unique postings."
+    )
 
 
 def screen(runner=None, fixture_label=None):
@@ -391,6 +436,8 @@ def screen(runner=None, fixture_label=None):
                 "approve": "Preparing the search",
                 "cancel": "Cancelling research",
             }.get(args.get("reply", {}).get("action"), "Understanding your hiring request")
+            if args.get("retry_checkpoint"):
+                phase = "Retrying analysis of saved postings"
             with st.status(phase, expanded=True) as status:
                 result = runner.run(run_id, event=progress, **args)
                 status.update(
@@ -538,6 +585,34 @@ def screen(runner=None, fixture_label=None):
             else:
                 execute(run, interrupt_id=pause.id, reply=payload)
     else:
+        missing_ids = state["postings"].keys() - state["analyses"].keys()
+        if (
+            missing_ids
+            and state["status"] in {"analysis_failed", "completed_with_limitations"}
+            and not snapshot.next
+        ):
+            if state.get("brief"):
+                st.warning(
+                    state["brief"]["notes"]["warnings"][0]
+                    if state["brief"]["notes"].get("model_analysed") is not None
+                    else analysis_message(state)
+                )
+            else:
+                st.warning(analysis_message(state))
+            failures = state.get("diagnostics", [])
+            if failures:
+                st.write(MESSAGES[failures[-1]["category"]])
+            if (
+                state.get("retry_count", 0) < MAX_RETRIES
+                and state.get("model_calls", 0) < MAX_CALLS
+            ):
+                st.caption(
+                    f"{len(state['postings'])} postings have already been retrieved. Retrying analysis will reuse them without requesting additional job listings. Only the {len(missing_ids)} unprocessed records will be sent to the model."
+                )
+                if st.button("Retry analysis using saved postings"):
+                    execute(run, retry_checkpoint=snapshot.config["configurable"]["checkpoint_id"])
+            else:
+                st.info("The analysis retry limit for this research has been reached.")
         if state.get("brief"):
             brief = MarketBrief.model_validate(state["brief"])
             if "skills_reason" not in state["brief"]["recommendation"]:
@@ -554,19 +629,31 @@ def screen(runner=None, fixture_label=None):
                         ),
                     }
                 )
-            results(brief, state["postings"], state["analyses"])
+            results(brief, state["postings"], {**state["analyses"], **state.get("limited", {})})
         else:
             error = state["logs"][-1].get("error") if state["logs"] else ""
             heading = {
                 "provider_unavailable": "Search interrupted",
-                "analysis_failed": "We couldn’t verify enough matches",
-                "no_results": "No matching advertisements",
+                "analysis_failed": analysis_message(state),
+                "no_results": analysis_message(state),
                 "cancelled": "Research cancelled",
                 "needs_input": "More detail needed",
                 "unsupported_country": "Location outside coverage",
             }.get(state["status"], "Research paused")
-            st.subheader("Review your search" if "400" in (error or "") else heading)
+            if not missing_ids:
+                st.subheader("Review your search" if "400" in (error or "") else heading)
             for warning in state["warnings"]:
+                if missing_ids and (
+                    warning in MESSAGES.values()
+                    or warning.startswith(
+                        (
+                            "No confirmed matches",
+                            "Some postings could not",
+                            "The analysis service could not process",
+                        )
+                    )
+                ):
+                    continue
                 st.write(escape(friendly(warning)))
             value = draft(state["original"], state["exchanges"])
             st.text(value)

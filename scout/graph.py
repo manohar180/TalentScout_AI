@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from functools import partial
+from operator import add
 from typing import Annotated, TypedDict
 
 from langchain_core.runnables import RunnableConfig
@@ -9,11 +10,12 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 from pydantic import ValidationError
 
-from .analytics import aggregate, folded, scoped_analyses
+from .analytics import aggregate, folded, limited_matches, scoped_analyses
 from .config import COUNTRIES, Limits
 from .model import batches, extract
 from .normalise import LOCAL_CURRENCY, identities, normalise
 from .provider import ProviderError, jobs_tool
+from .reliability import MAX_CALLS, STOP, classify, current_budget, diagnose
 from .report import make_brief
 from .schema import SearchLog, SearchPlan, SearchQuery, Status
 
@@ -37,7 +39,15 @@ def merge_warnings(left: list[str], right: list[str]) -> list[str]:
     return sorted(set(left) | set(right))
 
 
+def high_water(left: int, right: int) -> int:
+    return max(left, right)
+
+
 class State(TypedDict, total=False):
+    model_calls: Annotated[int, high_water]
+    diagnostics: Annotated[list[dict], add]
+    retry_count: int
+    limited: dict[str, dict]
     approval: str
     declined: bool
     preferred_currency: str | None
@@ -119,10 +129,8 @@ def build_graph(brain, provider, checkpointer, limits=None):
             return fail(s, "needs_input", "Enter a hiring request between 1 and 2,000 characters.")
         try:
             req = brain.intake(s["original"], s["exchanges"])
-        except Exception:
-            return fail(
-                s, "analysis_failed", "The hiring request could not be interpreted by the model."
-            )
+        except Exception as exc:
+            return fail(s, "analysis_failed", str(classify(exc)))
         if not req.questions:
             if not req.role:
                 req.questions.append("Which occupation and discipline are you hiring for?")
@@ -215,15 +223,23 @@ def build_graph(brain, provider, checkpointer, limits=None):
             "previous_pages": s["logs"],
             "relevant_so_far": s.get("relevant_count", 0),
         }
-        for _ in range(2):
+        for attempt in range(1, 3):
             try:
                 query = brain.choose(tool, data)
                 if query not in candidates:
                     raise ValueError
                 return {"query": query.model_dump(), "page": 1, "size": size}
-            except Exception:
+            except Exception as exc:
+                failure = classify(exc)
+                diagnose(failure, getattr(brain, "chat", brain), 0, attempt, "search")
+                if failure.category in STOP:
+                    break
                 data["feedback"] = "Return one unused query exactly as offered in allowed."
-        message = "The model did not produce an authorized tool call after one repair."
+        message = (
+            str(failure)
+            if failure.category != "invalid"
+            else "The model did not produce an authorized tool call after one repair."
+        )
         return {
             **fail(s, "running" if s["analyses"] else "analysis_failed", message),
             "stopped": True,
@@ -317,7 +333,7 @@ def build_graph(brain, provider, checkpointer, limits=None):
             "employer",
         )
         rows = [{k: s["postings"][i][k] for k in fields} for i in s["new_ids"]]
-        groups = list(batches(rows))
+        groups = list(batches(rows, max_rows=limits.analysis_batch_size))
         workers = min(limits.workers, len(groups))
         request = {**s["request"], "as_of": s["as_of"]}
         return [
@@ -326,12 +342,14 @@ def build_graph(brain, provider, checkpointer, limits=None):
         ]
 
     def analyse(work):
-        outputs, issues = {}, []
+        outputs, issues, diagnostics = {}, [], []
         for group in work["groups"]:
-            records, warnings = extract(brain, work["request"], group)
+            records, warnings = extract(brain, work["request"], group, diagnostics)
             outputs.update(records)
             issues.extend(warnings)
-        return {"analyses": outputs, "warnings": issues}
+            if (budget := current_budget.get()) and budget.blocked:
+                break
+        return {"analyses": outputs, "warnings": issues, "diagnostics": diagnostics}
 
     def assess(s: State):
         scoped, _ = scoped_analyses(s)
@@ -345,7 +363,8 @@ def build_graph(brain, provider, checkpointer, limits=None):
             or relevant >= s["plan"]["target"]
             or len(s["logs"]) >= limits.pages
             or remaining <= 0
-            or (s["postings"] and not s["analyses"])
+            or len(s["analyses"]) < len(s["postings"])
+            or s.get("model_calls", 0) >= MAX_CALLS
         ):
             return "aggregate"
         # A full page with very few matches should not exhaust the entire search budget.
@@ -361,17 +380,34 @@ def build_graph(brain, provider, checkpointer, limits=None):
 
     def measure(s):
         scoped, warnings = scoped_analyses(s)
+        limited = {}
+        if len(scoped) < len(s["postings"]) and any(
+            d["category"] in {"rate_limit", "unavailable", "timeout", "truncated", "budget"}
+            for d in s.get("diagnostics", [])
+        ):
+            limited = limited_matches(s)
         m = aggregate(
-            s["postings"], scoped, s["as_of"], s["request"].get("currency"), s["request"]["role"]
+            s["postings"],
+            {**scoped, **limited},
+            s["as_of"],
+            s["request"].get("currency"),
+            s["request"]["role"],
+            country=s["request"]["country"],
         )
         if not m.relevant_ids:
+            if s["postings"] and not s["analyses"]:
+                return fail(
+                    s,
+                    "analysis_failed",
+                    f"The analysis service could not process any of the {len(s['postings'])} unique postings.",
+                )
             if s["postings"] and (len(s["postings"]) > m.analysed or m.unknown):
                 return fail(
                     s,
                     "analysis_failed",
                     "No confirmed matches and some postings could not be classified.",
                 )
-            if s["stopped"] and not s.get("declined"):
+            if s["stopped"] and not s.get("declined") and not s.get("retry_count"):
                 status = (
                     "provider_unavailable"
                     if s["logs"] and s["logs"][-1]["error"]
@@ -392,7 +428,7 @@ def build_graph(brain, provider, checkpointer, limits=None):
                 )
             if sum(item["retrieved"] for item in s["logs"]) >= limits.records:
                 warnings.append("The retrieval budget was exhausted before the target was reached.")
-        return {"metrics": m.model_dump(), "warnings": warnings}
+        return {"metrics": m.model_dump(), "warnings": warnings, "limited": limited}
 
     def report(s):
         brief = make_brief(s, brain)
@@ -416,8 +452,23 @@ def build_graph(brain, provider, checkpointer, limits=None):
         "aggregate": measure,
         "report": report,
     }
+
+    def counted(node):
+        def run(state):
+            update = node(state)
+            if budget := current_budget.get():
+                update["model_calls"] = budget.used
+            return update
+
+        return run
+
     for name, node in nodes.items():
-        graph.add_node(name, node)
+        graph.add_node(
+            name,
+            counted(node)
+            if name in {"understand", "plan", "choose", "analyse", "report"}
+            else node,
+        )
     graph.add_edge(START, "understand")
     graph.add_conditional_edges(
         "understand",

@@ -4,7 +4,9 @@ import re
 from collections import defaultdict
 from datetime import datetime, timedelta
 
+from .normalise import LOCAL_CURRENCY
 from .schema import (
+    AdvertisedPay,
     CompensationMetrics,
     JobPosting,
     MarketMetrics,
@@ -154,6 +156,42 @@ def kind_of(item: SkillEvidence):
     return item.kind
 
 
+def limited_matches(state):
+    """Only exact local matches with known dates and no unverified requirements."""
+    request = state["request"]
+    if request["constraints"] or request["geography"] != "locality":
+        return {}
+
+    def canonical(text):
+        return re.sub(r"\bbangalore\b", "bengaluru", folded(text))
+
+    city = canonical(request["location"].split(",")[0])
+    role = folded(request["role"])
+    when = datetime.fromisoformat(state["as_of"])
+    dates = [log["query"]["days"] for log in state["logs"] if not log["error"]]
+    if not dates:
+        return {}
+    cutoff = when - timedelta(days=max(dates))
+    matches = {}
+    for pid, p in state["postings"].items():
+        if pid in state["analyses"] or folded(p["title"]) != role or not p["created"]:
+            continue
+        if city not in {canonical(place) for place in p["location"].split(",")}:
+            continue
+        if not cutoff <= datetime.fromisoformat(p["created"]) <= when:
+            continue
+        if re.search(r"\b(remote|work from home|relocat\w*|internship)\b", p["description"], re.I):
+            continue
+        matches[pid] = PostingAnalysis(
+            id=pid,
+            relevance="relevant",
+            match="direct",
+            reason="Exact title, locality and date verified by rules only. Duties were not reviewed by a model.",
+            skills=[],
+        ).model_dump()
+    return matches
+
+
 def scoped_analyses(state: dict) -> tuple[dict, list[str]]:
     """Recheck scope against the latest approved window, including earlier pages."""
     cutoff = datetime.fromisoformat(state["as_of"]) - timedelta(
@@ -265,7 +303,32 @@ def ranked(groups):
     return dict(sorted(groups.items(), key=lambda pair: (-len(pair[1]), pair[0].casefold())))
 
 
-def compensation(postings: list[JobPosting], currency: str | None) -> CompensationMetrics:
+def advertised_pay(postings):
+    return {
+        p.id: AdvertisedPay(
+            employer=p.employer,
+            low=p.pay_low,
+            high=p.pay_high,
+            currency=p.currency,
+            period=p.period,
+        )
+        for p in postings
+        if p.disclosed
+        and p.predicted is not True
+        and p.currency
+        and (p.pay_low or p.pay_high)
+        and (p.pay_low is None or p.pay_low > 0)
+        and (p.pay_high is None or p.pay_high > 0)
+        and not (p.pay_high and p.pay_low and p.pay_low > p.pay_high)
+        and p.pay_issue in (None, "Incomplete range", "Pay period unavailable")
+    }
+
+
+def compensation(
+    postings: list[JobPosting], currency: str | None, country: str | None = None
+) -> CompensationMetrics:
+    market = LOCAL_CURRENCY.get(country)
+    requested = currency.strip().upper() if currency else None
     groups = defaultdict(dict)
     disclosed, predicted, converted = [], [], []
     excluded = defaultdict(list)
@@ -286,8 +349,7 @@ def compensation(postings: list[JobPosting], currency: str | None) -> Compensati
                 reason = "Incomplete range"
             elif p.pay_low <= 0 or p.pay_high < p.pay_low:
                 reason = "Invalid range"
-            elif currency and currency.upper() != p.currency:
-                reason = "Incompatible currency"
+
         if reason:
             excluded[reason].append(p.id)
             continue
@@ -299,7 +361,19 @@ def compensation(postings: list[JobPosting], currency: str | None) -> Compensati
             converted.append(p.id)
         basis = folded(p.basis.replace("_", " ").replace("-", " ")) or "unspecified"
         groups[p.currency, period, basis][p.id] = point
-    unit = min(groups, key=lambda k: (-len(groups[k]), k)) if groups else (currency, None, "")
+    # Respect a supported preference. Otherwise keep the strongest original-currency group.
+    codes = {p.currency for p in postings if p.disclosed and p.currency and p.predicted is not True}
+    preferred = {key for key in groups if key[0] == requested}
+    if groups:
+        unit = min(preferred or groups, key=lambda key: (-len(groups[key]), key[0] != market, key))
+    else:
+        original = next(iter(codes)) if len(codes) == 1 else None
+        unit = (original if codes else market, None, "")
+    note = ""
+    if requested and requested != unit[0]:
+        note = f"No comparable {requested} amounts were available. Source currencies are preserved without conversion."
+    elif len(codes) > 1:
+        note = "Original currencies are shown separately. Only one currency contributes to the statistics."
     points = groups.get(unit, {})
     for key, group in groups.items():
         if key != unit:
@@ -312,9 +386,12 @@ def compensation(postings: list[JobPosting], currency: str | None) -> Compensati
             )
             excluded[reason].extend(group)
     n = len(postings)
-    codes = {p.currency for p in postings if p.disclosed and p.currency}
     return CompensationMetrics(
-        currency=unit[0] or (next(iter(codes)) if len(codes) == 1 else None),
+        currency=unit[0],
+        market_currency=market,
+        requested_currency=requested,
+        currency_note=note,
+        observations=advertised_pay(postings),
         period=unit[1],
         disclosed_ids=disclosed,
         midpoints=points,
@@ -333,7 +410,12 @@ def compensation(postings: list[JobPosting], currency: str | None) -> Compensati
 
 
 def aggregate(
-    postings: dict, analyses: dict, as_of: str, currency: str | None = None, role: str = ""
+    postings: dict,
+    analyses: dict,
+    as_of: str,
+    currency: str | None = None,
+    role: str = "",
+    country: str | None = None,
 ) -> MarketMetrics:
     when = datetime.fromisoformat(as_of)
     employers, titles, skills = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -411,5 +493,5 @@ def aggregate(
         skill_evidence=dict(evidence),
         qualifications=ranked(qualifications),
         description_ids=descriptions,
-        compensation=compensation(relevant, currency),
+        compensation=compensation(relevant, currency, country),
     )

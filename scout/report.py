@@ -58,6 +58,15 @@ def make_brief(state, brain):
     unique = len(state["postings"])
     quality = (m.analysed - m.unknown) / max(1, unique)
     warnings = list(state["warnings"])
+    model_count = len(state.get("analyses", {})) if "analyses" in state else m.analysed
+    rule_ids = list(state.get("limited", {}))
+    incomplete = model_count < unique
+    if incomplete:
+        quality = min(quality, 0.59)
+        warnings.insert(
+            0,
+            f"Limited report. Semantic analysis was incomplete. The model analysed {model_count} of {unique} postings. Exact title, location and date checks alone support {len(rule_ids)} additional postings. Confidence is capped at Low.",
+        )
     known_employers = sum(map(len, m.employers.values()))
     if known_employers >= 15 and max(map(len, m.employers.values())) > known_employers / 2:
         warnings.append("One named employer supplied over half of the employer-attributed sample.")
@@ -119,7 +128,7 @@ def make_brief(state, brain):
     )
     finding = (
         (
-            f"Median advertised salary midpoint was {pay.median:,.2f} {pay.currency} per {pay.period} "
+            f"Median advertised salary midpoint was {pay.display['median']} "
             f"across {k} comparable ads."
         )
         if k >= DISPLAY_MINIMUM
@@ -129,7 +138,11 @@ def make_brief(state, brain):
     )
     add("salary", finding, list(pay.midpoints), n, salary_conf)
     try:
-        order = brain.select({k: v.finding for k, v in candidates.items()})
+        order = (
+            ["demand", "recent", "salary"]
+            if incomplete
+            else brain.select({k: v.finding for k, v in candidates.items()})
+        )
         if not order or set(order) - candidates.keys():
             raise ValueError("Invalid selection")
     except Exception:
@@ -247,6 +260,8 @@ def make_brief(state, brain):
         warnings=list(dict.fromkeys(warnings)),
         unique=unique,
         analysed=m.analysed,
+        model_analysed=model_count,
+        deterministic_ids=rule_ids,
     )
     signal = outlook(m, quality)
     competition = {
@@ -263,7 +278,7 @@ def make_brief(state, brain):
         else f"Confirm the essential skills for {title} before advertising"
     )
     pay_line = (
-        f"use {pay.currency} {pay.q25:,.2f}–{pay.q75:,.2f} per {pay.period} as a starting range from {k} comparable ads"
+        f"use {pay.display['band']} as a starting range from {k} comparable ads"
         if rec.salary_band
         else (
             f"verify pay separately because comparable pay was available in just {k} of {n} ads"
@@ -301,6 +316,11 @@ def markdown(b: MarketBrief) -> str:
     lines = [
         f"# {escape(b.role)} · {escape(b.location)}",
         f"As of {b.as_of.date()} UTC",
+        *(
+            [escape(b.notes.warnings[0])]
+            if b.notes.model_analysed is not None and b.notes.model_analysed < b.notes.unique
+            else []
+        ),
         escape(b.summary),
         "## Hiring outlook",
         f"**{b.outlook.category}** · {b.outlook.confidence} confidence. {escape(b.outlook.reason)}",
@@ -318,6 +338,16 @@ def markdown(b: MarketBrief) -> str:
         lines.append(f"Predicted pay excluded from disclosures · {len(p.predicted_ids)}")
     if p.unknown_prediction_ids:
         lines.append(f"Unverified prediction status · {len(p.unknown_prediction_ids)}")
+    if p.currency_note:
+        lines.append(p.currency_note)
+    if p.observations:
+        lines.append("### Advertised amounts")
+        lines.append(
+            "\n".join(
+                f"- {escape(obs.employer or 'Employer unavailable')} · {obs.display}"
+                for obs in p.observations.values()
+            )
+        )
     if p.currency:
         lines.append(f"Currency · {p.currency} · Period · {p.period or 'unavailable'}")
     if len(p.midpoints) >= DISPLAY_MINIMUM:
@@ -325,7 +355,7 @@ def markdown(b: MarketBrief) -> str:
             f"Employment basis · {escape(p.basis)} · Monthly amounts converted to yearly · {len(p.annualised_ids)}"
         )
         lines.append(
-            f"Advertised midpoint distribution ({p.currency}/{p.period}) · P25 {p.q25:,.2f} · Median {p.median:,.2f} · P75 {p.q75:,.2f}."
+            f"Advertised midpoint distribution ({p.currency}/{p.period}) · P25 {p.display['q25']} · Median {p.display['median']} · P75 {p.display['q75']}."
         )
     lines.extend(
         [
@@ -333,11 +363,7 @@ def markdown(b: MarketBrief) -> str:
             f"Suggested title · {escape(r.title)} · {escape(r.title_reason)}",
             "Lead with · "
             + (", ".join(map(escape, r.skills)) or "Confirm priorities before advertising."),
-            (
-                "Suggested band · " + f"{r.salary_band[0]:,.2f}–{r.salary_band[1]:,.2f}. "
-                if r.salary_band
-                else ""
-            )
+            ("Suggested band · " + f"{p.display['band']}. " if r.salary_band else "")
             + r.salary_reason,
             escape(r.skills_reason),
             "## Observed skills",

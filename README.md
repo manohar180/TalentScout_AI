@@ -31,7 +31,8 @@ Open **http://127.0.0.1:8501**. The landing page works without credentials. Set 
 Set `GOOGLE_API_KEY`, `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` in the local file. Environment variables take precedence. See [.env.example](.env.example).
 
 - `GEMINI_MODEL` selects the primary model. Optional `GEMINI_FALLBACK_MODEL` adds one fallback for structured requests with retries.
-- `ANALYSIS_WORKERS` accepts 1 or 2. The default is sequential.
+- `ANALYSIS_WORKERS` accepts 1 or 2. The default is sequential. `ANALYSIS_BATCH_SIZE` defaults to 9 and accepts 1–12.
+- If analysis fails, reopen the original research URL in the same browser and choose **Retry analysis using saved postings**. This uses model requests only. Two manual retries share the run’s 64-call model budget.
 - `REQUIRE_FETCH_CONFIRMATION=true` pauses before each HTTP attempt. Decline additional pages to finish with available evidence.
 - For automatic paging with your own credentials, explicitly set `REQUIRE_FETCH_CONFIRMATION=false`. Transient retries also consume attempts.
 - `ADZUNA_LOCAL_LIMIT` caps cumulative attempts across the local installation. Raising it cannot raise provider quota. Keep the SQLite ledger under `.local/`.

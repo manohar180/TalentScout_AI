@@ -9,7 +9,7 @@ from threading import RLock
 from dotenv import dotenv_values
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.store.memory import InMemoryStore
-from langgraph.types import Command
+from langgraph.types import Command, Overwrite
 
 from .config import ROOT, Limits, RequestPolicy
 from .graph import build_graph, thread
@@ -17,6 +17,7 @@ from .model import Gemini
 from .normalise import LOCAL_CURRENCY
 from .provider import Adzuna
 from .quota import Usage
+from .reliability import MAX_CALLS, MAX_RETRIES, MESSAGES, CallBudget, current_budget
 
 REQUIRED = ("GOOGLE_API_KEY", "ADZUNA_APP_ID", "ADZUNA_APP_KEY")
 
@@ -32,6 +33,7 @@ def configuration(secrets=None):
             "GEMINI_MODEL",
             "GEMINI_FALLBACK_MODEL",
             "ANALYSIS_WORKERS",
+            "ANALYSIS_BATCH_SIZE",
             "REQUIRE_FETCH_CONFIRMATION",
             "ADZUNA_LOCAL_LIMIT",
             "ADZUNA_MAX_PAGES",
@@ -82,12 +84,65 @@ class Runner:
         return self.graph.get_state(thread(run))
 
     def run(
-        self, run, *, initial=None, interrupt_id=None, reply=None, event=lambda name, update: None
+        self,
+        run,
+        *,
+        initial=None,
+        retry_checkpoint=None,
+        interrupt_id=None,
+        reply=None,
+        event=lambda name, update: None,
     ):
         lock = self.locks[int(hashlib.sha256(run.encode()).hexdigest()[:4], 16) % len(self.locks)]
         with lock:
             state = self.snapshot(run)
-            if initial is not None:
+            if retry_checkpoint is not None:
+                s = state.values
+                if (
+                    not s
+                    or state.next
+                    or state.interrupts
+                    or retry_checkpoint != state.config["configurable"]["checkpoint_id"]
+                    or s.get("status") not in {"analysis_failed", "completed_with_limitations"}
+                    or s.get("retry_count", 0) >= MAX_RETRIES
+                    or s.get("model_calls", 0) >= MAX_CALLS
+                ):
+                    return state
+                missing = [pid for pid in s["postings"] if pid not in s["analyses"]]
+                if not missing:
+                    return state
+                # Replay only the outgoing analysis route, never the fetch node itself.
+                self.graph.update_state(
+                    state.config,
+                    {
+                        "new_ids": missing,
+                        "stopped": True,
+                        "more": False,
+                        "status": "running",
+                        "retry_count": s.get("retry_count", 0) + 1,
+                        "limited": {},
+                        "brief": None,
+                        "metrics": None,
+                        "diagnostics": Overwrite([]),
+                        "warnings": Overwrite(
+                            [
+                                w
+                                for w in s["warnings"]
+                                if w not in MESSAGES.values()
+                                and not w.startswith(
+                                    (
+                                        "Some postings could not",
+                                        "No confirmed matches",
+                                        "The analysis service could not process",
+                                    )
+                                )
+                            ]
+                        ),
+                    },
+                    as_node="fetch",
+                )
+                payload = None
+            elif initial is not None:
                 if state.values:
                     return state
                 payload = initial
@@ -96,11 +151,15 @@ class Runner:
                 if not interrupt_id or interrupt_id not in active:
                     return state
                 payload = Command(resume={interrupt_id: reply})
-            for step in self.graph.stream(payload, thread(run), stream_mode="updates"):
-                for name, update in step.items():
-                    if name != "__interrupt__":
-                        event(name, update or {})
-            return self.snapshot(run)
+            token = current_budget.set(CallBudget(state.values.get("model_calls", 0)))
+            try:
+                for step in self.graph.stream(payload, thread(run), stream_mode="updates"):
+                    for name, update in step.items():
+                        if name != "__interrupt__":
+                            event(name, update or {})
+                return self.snapshot(run)
+            finally:
+                current_budget.reset(token)
 
 
 def live_runner(config, *, development=False):
@@ -109,6 +168,7 @@ def live_runner(config, *, development=False):
     policy = RequestPolicy.load(config)
     limited = development or policy.require_fetch_confirmation
     limits = Limits(
+        analysis_batch_size=config.get("ANALYSIS_BATCH_SIZE") or 9,
         workers=config.get("ANALYSIS_WORKERS") or 1,
         page_size=policy.page_size,
         pages=policy.max_pages,

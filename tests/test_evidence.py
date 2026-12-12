@@ -69,7 +69,7 @@ def test_hand_calculated_reference():
         ("Salary: up to USD 35/hour.", None, None, None, None),
         ("Salary: 60/year.", None, None, None, None),
         ("Salary: £40-€50/hour.", None, None, None, None),
-        ("Salary: USD 20000.", None, None, None, None),
+        ("Salary: USD 20000.", "USD", None, 20000, 20000),
     ],
 )
 def test_explicit_pay(clause, currency, period, lo, hi):

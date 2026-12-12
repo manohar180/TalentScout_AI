@@ -6,11 +6,8 @@ from collections import Counter
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 
-from .schema import Batch, HiringRequest, SearchQuery, Selection, Titles
-
-
-class ModelFailure(RuntimeError):
-    pass
+from .reliability import STOP, ModelFailure, classify, current_budget, diagnose, reserve
+from .schema import Batch, HiringRequest, PostingAnalysis, SearchQuery, Selection, Titles
 
 
 def messages(instruction, data):
@@ -37,10 +34,11 @@ class Gemini:
 
     def structured(self, schema, prompt, data, *, attempts=2, validate=None):
         clients = [self.chat] * attempts
-        if attempts > 1 and getattr(self, "fallback", None):
+        if getattr(self, "fallback", None):
             clients.append(self.fallback)
-        for client in clients:
+        for attempt, client in enumerate(clients, 1):
             try:
+                reserve()
                 answer = client.with_structured_output(schema, method="json_schema").invoke(
                     messages(prompt, data)
                 )
@@ -49,12 +47,13 @@ class Gemini:
                     validate(answer)
                 return answer
             except Exception as exc:
-                if getattr(exc, "status_code", None) in (401, 403):
+                failure = classify(exc)
+                diagnose(failure, client, 0, attempt, schema.__name__)
+                if failure.category in STOP:
                     break
-                prompt += (
-                    " The previous response was invalid. Use only the supplied IDs and schema."
-                )
-        raise ModelFailure("The model could not provide a validated response.") from None
+                if failure.category == "invalid":
+                    prompt += " Use only the supplied IDs and schema."
+        raise failure from None
 
     def intake(self, original, exchanges):
         return self.structured(
@@ -82,6 +81,7 @@ class Gemini:
         )
 
     def choose(self, tool, data):
+        reserve()
         result = self.chat.bind_tools([tool], tool_choice=tool.name).invoke(
             messages(
                 "Select exactly one allowed query to call search_jobs. Choose the most promising "
@@ -94,9 +94,8 @@ class Gemini:
             raise ModelFailure("A single authorized search call was required.")
         return SearchQuery.model_validate(result.tool_calls[0]["args"])
 
-    def batch(self, request, rows):
-        return self.structured(
-            Batch,
+    def batch(self, request, rows, *, client=None):
+        prompt = (
             "Classify every posting against the hiring request, including location and all hard "
             "constraints. Use unknown where evidence is insufficient. Return its exact opaque ID. "
             "Allow seniority prefixes unless a level is specified. A narrower speciality needs evidence of core work. Keep uncertain when duties or hard constraints cannot be established. Judge core occupation, specialty, seniority and duties, never isolated keywords, "
@@ -111,10 +110,26 @@ class Gemini:
             "For relevant postings, extract explicitly required or desired skills, licences, "
             "qualifications and certifications from description only. Return each term verbatim and "
             "a short contiguous excerpt containing that term. Explain relevance in one short sentence. "
-            "Identify compensation or quality caveats in the reason if material. Avoid inferred skills.",
-            {"request": request, "postings": rows},
-            attempts=1,
+            "Avoid inferred skills. Keep reasons under 120 characters and excerpts under 100. Prioritise at most eight skills."
         )
+        # Keep the native response schema, defer Pydantic validation to individual rows.
+        response = (
+            (client or self.chat)
+            .with_structured_output(
+                Batch.model_json_schema(), method="json_schema", include_raw=True
+            )
+            .invoke(messages(prompt, {"request": request, "postings": rows}))
+        )
+        if not isinstance(response, dict):
+            raise ModelFailure("invalid")
+        meta = getattr(response.get("raw"), "response_metadata", {}) or {}
+        truncated = "MAX_TOKENS" in str(meta.get("finish_reason", "")).upper()
+        parsed = response.get("parsed")
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("results"), list):
+            if not truncated and response.get("parsing_error"):
+                raise classify(response["parsing_error"]) from None
+            raise ModelFailure("truncated" if truncated else "invalid")
+        return parsed["results"], truncated
 
     def select(self, candidates):
         def check(choice):
@@ -130,7 +145,7 @@ class Gemini:
         ).metric_ids
 
 
-def batches(rows, max_rows=25, token_budget=26000):
+def batches(rows, max_rows=9, token_budget=26000):
     group, cost = [], 0
     for row in rows:
         # UTF-8 bytes conservatively bound typical tokenizer input; reserve output per record.
@@ -144,42 +159,94 @@ def batches(rows, max_rows=25, token_budget=26000):
         yield group
 
 
-def extract(brain, request, rows):
-    """Re-request only missing/duplicate IDs. A bad batch cannot erase an earlier result."""
+def extract(brain, request, rows, diagnostics=None):
+    """One initial call, then either one retry or two smaller non-recursive calls."""
     from .analytics import verified_skills, verify_match
+    from .reliability import MESSAGES
 
-    outputs = {}
-    issues = []
-    for batch in batches(rows):
+    outputs, issues = {}, []
+    primary = getattr(brain, "chat", brain)
+    fallback = getattr(brain, "fallback", None)
+    budget = current_budget.get()
+    for batch in batches(rows, max_rows=12):
         pending = {r["id"]: r for r in batch}
-        for _ in range(2):
-            try:
-                results = brain.batch(request, list(pending.values())).results
-            except Exception:
-                continue
-            counts = Counter(a.id for a in results)
-            if counts.keys() - pending.keys() or any(n > 1 for n in counts.values()):
-                issues.append(
-                    "Extraction returned unexpected or duplicate IDs; ambiguous rows were discarded."
-                )
-            for a in results:
-                if a.id not in pending or counts[a.id] != 1:
-                    continue
-                row = pending.pop(a.id)
-                if request.get("role"):
-                    a = verify_match(a, request["role"], row)
-                skills = (
-                    verified_skills(a.skills, row["description"])
-                    if a.relevance == "relevant"
-                    else []
-                )
-                if len(skills) < len(a.skills) and a.relevance == "relevant":
-                    issues.append(
-                        "Some skill mentions lacked matching source text and were excluded."
-                    )
-                outputs[a.id] = a.model_copy(update={"skills": skills}).model_dump()
-            if not pending:
+        queue = [(batch, primary)]
+        for attempt in range(1, 4):
+            if not queue or not pending or (budget and budget.blocked):
                 break
+            group, client = queue.pop(0)
+            valid_ids = {r["id"] for r in group}
+            failure = None
+            try:
+                reserve()
+                if isinstance(brain, Gemini):
+                    raw, truncated = brain.batch(request, group, client=client)
+                else:
+                    result = brain.batch(request, group)
+                    raw = result["results"] if isinstance(result, dict) else result.results
+                    truncated = False
+                if not isinstance(raw, list):
+                    raise ModelFailure("invalid")
+                items = [r.model_dump() if isinstance(r, PostingAnalysis) else r for r in raw]
+                counts = Counter(
+                    r["id"] for r in items if isinstance(r, dict) and isinstance(r.get("id"), str)
+                )
+                if counts.keys() - valid_ids or any(n > 1 for n in counts.values()):
+                    issues.append(
+                        "Extraction returned unexpected or duplicate IDs; ambiguous rows were discarded."
+                    )
+                for item in items:
+                    try:
+                        a = PostingAnalysis.model_validate(item)
+                        if a.id not in valid_ids or counts[a.id] != 1:
+                            continue
+                        row = pending[a.id]
+                        if request.get("role"):
+                            a = verify_match(a, request["role"], row)
+                        skills = (
+                            verified_skills(a.skills, row["description"])
+                            if a.relevance == "relevant"
+                            else []
+                        )
+                        if a.relevance == "relevant" and len(skills) < len(a.skills):
+                            issues.append(
+                                "Some skill mentions lacked matching source text and were excluded."
+                            )
+                        outputs[a.id] = a.model_copy(update={"skills": skills}).model_dump()
+                        del pending[a.id]
+                    except Exception as exc:
+                        failure = classify(exc)
+                if truncated:
+                    failure = ModelFailure("truncated")
+                elif valid_ids & pending.keys() and not failure:
+                    failure = ModelFailure("invalid")
+            except Exception as exc:
+                failure = classify(exc)
+            if not failure:
+                continue
+            diagnose(failure, client, len(group), attempt, "analysis", diagnostics)
+            kind = failure.category
+            if kind in STOP:
+                issues.append(MESSAGES[kind])
+                break
+            remaining = [r for r in group if r["id"] in pending]
+            if attempt == 1 and remaining:
+                if (
+                    kind in {"invalid", "truncated"}
+                    and len(remaining) == len(group)
+                    and len(group) > 1
+                ):
+                    mid = len(group) // 2
+                    queue = [
+                        (remaining[:mid], fallback or primary),
+                        (remaining[mid:], fallback or primary),
+                    ]
+                elif kind in {"invalid", "truncated", "timeout", "unavailable"} or fallback:
+                    queue = [(remaining, fallback or primary)]
+            if remaining and not queue:
+                issues.append(MESSAGES[kind])
+                if budget and kind in {"timeout", "unavailable", "model", "request"}:
+                    budget.blocked = kind
         if pending:
             issues.append("Some postings could not be analysed within the model retry budget.")
     return outputs, list(dict.fromkeys(issues))

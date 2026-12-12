@@ -63,7 +63,9 @@ LOCAL_CURRENCY = dict(
     )
 )
 AMOUNT = r"(?:\d{1,3}(?:,\d{2})*,\d{3}|\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
-CURRENCY = r"INR|USD|CAD|AUD|NZD|SGD|GBP|EUR|CHF|PLN|BRL|MXN|ZAR|[$£€₹]"
+CURRENCY = (
+    r"INR|USD|CAD|AUD|NZD|SGD|GBP|EUR|CHF|PLN|BRL|MXN|ZAR|(?:US|CA|A|AU|NZ|S|SG|MX|R)\$|[$£€₹]"
+)
 PAY = re.compile(
     rf"(?<![\w.,])(?P<currency>{CURRENCY})?\s*(?P<lo>{AMOUNT})\s*(?P<a>k\b|lakhs?\b)?"
     rf"(?:\s*(?:[-–—]|to)\s*(?P<second>{CURRENCY})?\s*(?P<hi>{AMOUNT})\s*(?P<b>k\b|lakhs?\b)?)?"
@@ -174,7 +176,21 @@ def salary(raw, description, country):
 
     def currency(symbol):
         code = (symbol or "").upper()
-        return {"₹": "INR", "€": "EUR", "£": "GBP", "$": DOLLARS.get(country)}.get(code, code)
+        return {
+            "₹": "INR",
+            "€": "EUR",
+            "£": "GBP",
+            "$": DOLLARS.get(country),
+            "US$": "USD",
+            "CA$": "CAD",
+            "AU$": "AUD",
+            "A$": "AUD",
+            "SG$": "SGD",
+            "S$": "SGD",
+            "NZ$": "NZD",
+            "MX$": "MXN",
+            "R$": "BRL",
+        }.get(code, code)
 
     code = currency(m["currency"])
     if m["second"] and currency(m["second"]) != code:
@@ -196,6 +212,7 @@ def salary(raw, description, country):
     if not a or not b or a > b or not math.isfinite(b * scale * 12):
         return reject("Invalid range")
     if not unit:
+        values.update(currency=code, pay_low=a * scale, pay_high=b * scale)
         return reject("Pay period unavailable")
     values.update(
         pay_issue=None,

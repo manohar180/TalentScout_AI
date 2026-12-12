@@ -5,6 +5,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from .pay import pay_label
+
 BAND_MINIMUM = 5
 DISPLAY_MINIMUM = 3
 
@@ -152,7 +154,28 @@ class Insight(Model):
         return self
 
 
+class AdvertisedPay(Model):
+    employer: str
+    low: float | None = Field(gt=0)
+    high: float | None = Field(gt=0)
+    currency: str
+    period: Period | None
+    display: str = ""
+
+    @model_validator(mode="after")
+    def format_pay(self):
+        self.display = pay_label(self.low, self.high, self.currency, self.period)
+        if not self.display:
+            raise ValueError("Missing or invalid advertised range")
+        return self
+
+
 class CompensationMetrics(Model):
+    market_currency: str | None = None
+    requested_currency: str | None = None
+    currency_note: str = ""
+    observations: dict[str, AdvertisedPay] = Field(default_factory=dict)
+    display: dict[str, str] = Field(default_factory=dict)
     currency: str | None
     period: Period | None
     disclosed_ids: list[str]
@@ -168,6 +191,19 @@ class CompensationMetrics(Model):
     q25: float | None
     median: float | None
     q75: float | None
+
+    @model_validator(mode="after")
+    def presentation(self):
+        if set(self.observations) - set(self.disclosed_ids):
+            raise ValueError("Advertised pay must reference a disclosed posting")
+        self.display = {}
+        if len(self.midpoints) >= DISPLAY_MINIMUM:
+            for name in ("q25", "median", "q75"):
+                value = getattr(self, name)
+                self.display[name] = pay_label(value, value, self.currency, self.period)
+        if len(self.midpoints) >= BAND_MINIMUM:
+            self.display["band"] = pay_label(self.q25, self.q75, self.currency, self.period)
+        return self
 
 
 class MarketMetrics(Model):
@@ -211,6 +247,8 @@ class SearchLog(Model):
 
 
 class RunNotes(Model):
+    model_analysed: int | None = None
+    deterministic_ids: list[str] = Field(default_factory=list)
     original: str
     exchanges: list[Exchange]
     assumptions: list[str]
@@ -237,6 +275,12 @@ class MarketBrief(Model):
     def verify(self):
         ids = set(self.metrics.relevant_ids)
         pay = self.metrics.compensation
+        if self.notes.model_analysed is not None and (
+            self.notes.model_analysed + len(self.notes.deterministic_ids) != self.notes.analysed
+            or len(set(self.notes.deterministic_ids)) != len(self.notes.deterministic_ids)
+            or set(self.notes.deterministic_ids) - ids
+        ):
+            raise ValueError("Inconsistent model and rule-only counts")
         groups = [
             *self.metrics.age_groups.values(),
             *self.metrics.employers.values(),

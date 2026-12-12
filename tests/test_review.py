@@ -158,7 +158,7 @@ def test_pay_breakdown():
     }
     b = MarketBrief.model_validate(begin(fixture_runner(rows, rounds=1)[0]).values["brief"])
     assert b.recommendation.salary_band == (24000, 48000)
-    assert "36,000.00" in markdown(b) and "Open-ended salary" in markdown(b)
+    assert "$36,000 per year" in markdown(b) and "Open-ended salary" in markdown(b)
     assert b.metrics.compensation.exclusions == p.exclusions
     bad = b.model_dump()
     bad["metrics"]["compensation"]["exclusions"] = {}
