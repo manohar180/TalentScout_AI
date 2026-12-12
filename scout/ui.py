@@ -166,6 +166,11 @@ def screen(runner=None, fixture_label=None):
                 return
     else:
         missing = []
+    if runner and runner.usage:
+        total, _ = runner.usage.counts()
+        st.caption(
+            f"Adzuna · Estimated {max(0, 25 - total)}/25 calls left · Each request needs approval"
+        )
     # Combine a public locator with proof held by this browser. Never use a URL thread ID.
     cookie, _ = decode_xsrf_token_string(st.context.cookies.get("_streamlit_xsrf", ""))
     owner = cookie.hex() if cookie else st.session_state.setdefault("owner", secrets.token_hex(32))
@@ -227,6 +232,32 @@ def screen(runner=None, fixture_label=None):
         st.text(state["original"])
         for e in state["exchanges"]:
             st.text(" ".join(e["questions"]) + "\n" + e["answer"])
+        if data["kind"] == "quota":
+            q = data["query"]
+            st.subheader("Confirm one Adzuna request")
+            st.text(f"{q['title']} · {q['location']} ({q['country'].upper()})")
+            st.write(
+                f"Round {data['round']} · Page {data['page']} · Past {q['days']} days · Up to {data['size']} ads"
+            )
+            if state["logs"]:
+                st.write(
+                    f"{data['relevant']} relevant ads so far. Additional data requires another API call."
+                )
+            st.caption("This uses one call even if the request fails. Automatic retries are off.")
+            with st.form(pause.id):
+                accept = st.form_submit_button(
+                    "Fetch one page", type="primary", disabled=total >= 25
+                )
+                decline = st.form_submit_button(
+                    "Finish with current results" if state["logs"] else "Cancel"
+                )
+            if accept or decline:
+                execute(
+                    run,
+                    interrupt_id=pause.id,
+                    reply={"action": "fetch_once" if accept else "decline"},
+                )
+            return
         with st.form(pause.id):
             if data["kind"] == "clarification":
                 st.subheader("A couple of details will help narrow the search.")

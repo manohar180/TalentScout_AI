@@ -13,10 +13,7 @@ from .schema import MarketBrief
 CASES = {"clear_request": "Data Analyst, Bangalore", "ambiguous_request": "Engineer, Texas"}
 
 
-def generate(runner, case, dest):
-    if dest.exists():
-        raise ValueError(f"Output already exists at {dest}. Choose an empty output directory.")
-    run = uuid4().hex
+def prepare(runner, case, run):
     state = runner.run(run, initial=start_state(CASES[case]))
     if case == "ambiguous_request":
         if not state.interrupts or state.interrupts[0].value["kind"] != "clarification":
@@ -26,6 +23,32 @@ def generate(runner, case, dest):
             interrupt_id=state.interrupts[0].id,
             reply={"action": "continue", "answer": "Mechanical engineer in Houston, Texas."},
         )
+    return state
+
+
+def generate(runner, case, dest):
+    if dest.exists():
+        raise ValueError(f"Output already exists at {dest}. Choose an empty output directory.")
+    run = uuid4().hex
+    state = prepare(runner, case, run)
+    while state.interrupts and state.interrupts[0].value["kind"] == "quota":
+        pause = state.interrupts[0]
+        data = pause.value
+        q = data["query"]
+        total, _ = runner.usage.counts()
+        print(
+            f"{q['title']} · {q['location']} ({q['country']}) · {q['days']} days · "
+            f"page {data['page']} · up to {data['size']} ads · estimated {max(0, 25 - total)}/25 left"
+        )
+        answer = input(
+            "Spend one Adzuna call? Type YES to fetch, or Enter to finish with available evidence. "
+        )
+        action = "fetch_once" if answer == "YES" else "decline"
+        state = runner.run(run, interrupt_id=pause.id, reply={"action": action})
+    export(state, dest)
+
+
+def export(state, dest):
     if state.interrupts or not state.values.get("brief"):
         raise ValueError(
             "Sample did not produce a completed brief. Outcome: "

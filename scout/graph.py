@@ -1,8 +1,10 @@
 """One bounded StateGraph. Checkpoints contain only plain JSON-compatible values."""
 
 from datetime import UTC, datetime
+from functools import partial
 from typing import Annotated, TypedDict
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 from pydantic import ValidationError
@@ -36,6 +38,8 @@ def merge_warnings(left: list[str], right: list[str]) -> list[str]:
 
 
 class State(TypedDict, total=False):
+    approval: str
+    declined: bool
     original: str
     as_of: str
     review: bool
@@ -214,6 +218,30 @@ def build_graph(brain, provider, checkpointer, limits=None):
             "stopped": True,
         }
 
+    def confirm(s: State, config: RunnableConfig):
+        if not getattr(provider, "low_quota", False):
+            return {"approval": ""}
+        reply = interrupt(
+            {
+                "kind": "quota",
+                "query": s["query"],
+                "page": s["page"],
+                "size": s["size"],
+                "round": s["round"],
+                "relevant": s.get("relevant_count", 0),
+            }
+        )
+        if reply != {"action": "fetch_once"}:
+            if not s["logs"]:
+                return {"status": "cancelled"}
+            return {
+                "stopped": True,
+                "declined": True,
+                "warnings": ["Further fetching was declined. Results use only the approved pages."],
+            }
+        run = config["configurable"]["thread_id"]
+        return {"approval": f"{run}:{s['round']}:{s['page']}"}
+
     def fetch(s):
         q = SearchQuery.model_validate(s["query"])
         page = s["page"]
@@ -221,7 +249,10 @@ def build_graph(brain, provider, checkpointer, limits=None):
             query=q, round=s["round"], page=page, matches=None, retrieved=0, valid=0, added=0
         )
         try:
-            response = jobs_tool(provider.page, page, s["size"]).invoke(s["query"])
+            read = provider.page
+            if getattr(provider, "low_quota", False):
+                read = partial(read, approval=s.get("approval", ""))
+            response = jobs_tool(read, page, s["size"]).invoke(s["query"])
         except ProviderError as exc:
             log.error = str(exc)
             return {
@@ -306,7 +337,7 @@ def build_graph(brain, provider, checkpointer, limits=None):
         ):
             return "aggregate"
         if s["more"] and remaining >= s["size"]:
-            return "fetch"
+            return "confirm"
         if (
             relevant < min(limits.sufficient, s["plan"]["target"])
             and s["round"] < limits.rounds
@@ -324,7 +355,7 @@ def build_graph(brain, provider, checkpointer, limits=None):
                     "analysis_failed",
                     "No confirmed matches and some postings could not be classified.",
                 )
-            if s["stopped"]:
+            if s["stopped"] and not s.get("declined"):
                 status = (
                     "provider_unavailable"
                     if s["logs"] and s["logs"][-1]["error"]
@@ -362,6 +393,7 @@ def build_graph(brain, provider, checkpointer, limits=None):
         "plan": plan,
         "approve": approve,
         "choose": choose,
+        "confirm": confirm,
         "fetch": fetch,
         "analyse": analyse,
         "assess": assess,
@@ -390,12 +422,17 @@ def build_graph(brain, provider, checkpointer, limits=None):
     )
     graph.add_conditional_edges(
         "choose",
-        lambda s: END if s["status"] != "running" else "aggregate" if s["stopped"] else "fetch",
+        lambda s: END if s["status"] != "running" else "aggregate" if s["stopped"] else "confirm",
+        ["confirm", "aggregate", END],
+    )
+    graph.add_conditional_edges(
+        "confirm",
+        lambda s: END if s["status"] == "cancelled" else "aggregate" if s["stopped"] else "fetch",
         ["fetch", "aggregate", END],
     )
     graph.add_conditional_edges("fetch", dispatch, ["analyse", "assess", END])
     graph.add_edge("analyse", "assess")
-    graph.add_conditional_edges("assess", after_analysis, ["broaden", "fetch", "aggregate"])
+    graph.add_conditional_edges("assess", after_analysis, ["broaden", "confirm", "aggregate"])
     graph.add_edge("broaden", "choose")
     graph.add_conditional_edges(
         "aggregate", lambda s: "report" if s["status"] == "running" else END, ["report", END]

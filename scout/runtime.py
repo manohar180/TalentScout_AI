@@ -14,13 +14,16 @@ from .config import ROOT, Limits
 from .graph import build_graph, thread
 from .model import Gemini
 from .provider import Adzuna
+from .quota import Usage
 
 REQUIRED = ("GOOGLE_API_KEY", "ADZUNA_APP_ID", "ADZUNA_APP_KEY")
 
 
 def configuration():
     values = {**dotenv_values(ROOT / ".env", encoding="utf-8-sig"), **os.environ}
-    return {k: values.get(k, "") for k in (*REQUIRED, "GEMINI_MODEL", "ANALYSIS_WORKERS")}
+    return {
+        k: values.get(k, "") for k in (*REQUIRED, "GEMINI_MODEL", "ANALYSIS_WORKERS", "LOW_QUOTA")
+    }
 
 
 def browser_thread(locator: str, owner: str) -> str | None:
@@ -30,8 +33,9 @@ def browser_thread(locator: str, owner: str) -> str | None:
 
 
 class Runner:
-    def __init__(self, graph):
+    def __init__(self, graph, usage=None):
         self.graph = graph
+        self.usage = usage
         self.locks = [RLock() for _ in range(32)]
 
     def snapshot(self, run):
@@ -59,10 +63,11 @@ class Runner:
             return self.snapshot(run)
 
 
-def live_runner(config):
+def live_runner(config, *, codex=False):
     if any(not config[k] for k in REQUIRED):
         raise ValueError("Gemini and Adzuna credentials are required.")
-    limits = Limits(workers=config.get("ANALYSIS_WORKERS") or 1)
+    limited = codex or str(config.get("LOW_QUOTA", "")).strip().lower() != "false"
+    limits = Limits(workers=config.get("ANALYSIS_WORKERS") or 1, page_size=50 if limited else 25)
     folder = ROOT / ".local"
     folder.mkdir(exist_ok=True)
     try:
@@ -72,6 +77,8 @@ def live_runner(config):
             "Gemini client setup failed. Check the local model and key settings."
         ) from None
     saver = SqliteSaver(sqlite3.connect(folder / "research.sqlite", check_same_thread=False))
-    return Runner(
-        build_graph(brain, Adzuna(config["ADZUNA_APP_ID"], config["ADZUNA_APP_KEY"]), saver, limits)
+    usage = Usage(folder / "usage.sqlite", codex=codex)
+    provider = Adzuna(
+        config["ADZUNA_APP_ID"], config["ADZUNA_APP_KEY"], usage=usage, low_quota=limited
     )
+    return Runner(build_graph(brain, provider, saver, limits), usage if limited else None)

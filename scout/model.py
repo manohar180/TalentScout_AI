@@ -29,7 +29,6 @@ class Gemini:
             model=name,
             api_key=key,
             vertexai=False,
-            temperature=0,
             timeout=45,
             max_retries=0,
             max_output_tokens=16384,

@@ -2,15 +2,15 @@
 
 The five-page assessment was reviewed, including its reference graph, rubric and delivery instructions. The following checks were performed on Windows with Python 3.13. The public repository, recording link and provider-backed samples remain submission steps until explicitly completed.
 
-The final offline run passed **84 tests** in a fresh environment installed from `requirements.lock`. Ruff lint, Ruff formatting, compilation and `pip check` passed. The live sample command stopped before network access because all three credentials were absent.
+The initial fresh installation passed 84 tests. The subsequent offline quota suite brought the total to 91 passing tests. Gemini successfully interpreted the clear request and issued a validated tool call for Bengaluru. Adzuna retrieval and the two completed sample reports require separate per-request approvals.
 
 | Requirement | Implementation | Verification and remaining limits |
 | --- | --- | --- |
 | Typed graph and visible routing | `scout/graph.py`, `scout/schema.py` | Compiled StateGraph. Automated comparison of its generated Mermaid diagram with the README. |
-| Clarify or proceed | `understand`, `clarify`, `Gemini.intake` | Offline graph tests cover clear, ambiguous, vague, conflicting, empty, oversized and unsupported inputs. Real Gemini interpretation of the assessment examples requires keys. |
+| Clarify or proceed | `understand`, `clarify`, `Gemini.intake` | Offline graph tests cover clear, ambiguous, vague, conflicting, empty, oversized and unsupported inputs. Gemini interpreted Bangalore as Bengaluru. The ambiguous live case is pending. |
 | Interrupt, resume and recovery | `scout/runtime.py`, SQLite saver | Genuine interrupt resumed after reopening SQLite. Concurrent duplicate submit and wrong-thread tests passed. Chrome restored the paused page after refresh and denied access in a new browser context. |
 | Optional human approval | `approve`, Streamlit plan form | Verified plan review in Chrome and tested valid edits, invalid edits and cancellation in the graph. |
-| Model-driven jobs tool | `scout/model.py`, `scout/provider.py` | Installed Gemini client constructed native structured and tool bindings. HTTP transport tests verified destination, parameters and response validation. Actual authenticated calls await credentials. |
+| Model-driven jobs tool | `scout/model.py`, `scout/provider.py` | Installed Gemini client constructed native structured and tool bindings. HTTP transport tests verified destination, parameters and response validation. The authenticated Gemini tool selection passed. Adzuna retrieval awaits approval. |
 | Sparse search and budgets | `choose`, `fetch`, `assess`, `broaden` | Tested two-retry ceiling, fixed geographic scope, explicit age limit, page and record budgets, equivalent-query suppression, pagination and zero matches. |
 | Normalization and deduplication | `scout/normalise.py` | Tested identity collisions, distinct similar ads, missing fields, unsafe URLs and malformed dates. Provider zero matches and unusable nonempty responses have distinct outcomes. |
 | Market analysis and batching | `scout/analytics.py`, `scout/model.py` | Hand-calculated reference asserts denominator, quartiles, median, skill counts and employer ranking. A 250-ad run checked global aggregation. A synchronized two-worker Send test produced the same brief as sequential execution. |

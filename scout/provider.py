@@ -6,17 +6,15 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from uuid import uuid4
 
 import httpx
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field, ValidationError
 
-from .config import COUNTRIES
+from .config import COUNTRIES, ROOT
+from .quota import ProviderError, Usage
 from .schema import Geography, SearchQuery
-
-
-class ProviderError(RuntimeError):
-    """Only user-safe messages may cross the graph boundary."""
 
 
 class Page(BaseModel):
@@ -35,7 +33,17 @@ def retry_delay(header: str, attempt: int) -> float:
 
 
 class Adzuna:
-    def __init__(self, app_id: str, key: str, transport=None, sleep=time.sleep):
+    def __init__(
+        self, app_id: str, key: str, transport=None, sleep=time.sleep, *, usage=None, low_quota=None
+    ):
+        if transport is None and usage is None:
+            folder = ROOT / ".local"
+            folder.mkdir(exist_ok=True)
+            usage = Usage(folder / "usage.sqlite")
+        self.usage = usage
+        self.low_quota = (usage is not None if low_quota is None else low_quota) or bool(
+            usage and usage.codex
+        )
         self._auth = {"app_id": app_id, "app_key": key}
         self.transport = transport
         self.sleep = sleep
@@ -43,7 +51,9 @@ class Adzuna:
         for logger in ("httpx", "httpcore"):
             logging.getLogger(logger).setLevel(logging.WARNING)
 
-    def page(self, query: SearchQuery, page: int, size: int) -> Page:
+    def page(self, query: SearchQuery, page: int, size: int, *, approval: str = "") -> Page:
+        if self.low_quota and (not approval or self.usage is None):
+            raise ProviderError("Confirm one Adzuna request before fetching.")
         if query.country not in COUNTRIES or not 1 <= page <= 12 or not 1 <= size <= 50:
             raise ProviderError("Unsupported search bounds.")
         url = f"https://api.adzuna.com/v1/api/jobs/{query.country}/search/{page}"
@@ -58,8 +68,11 @@ class Adzuna:
         elif query.geography == "region":
             params["location1"] = query.location
         with httpx.Client(timeout=10, transport=self.transport, follow_redirects=False) as client:
-            for attempt in range(3):
+            attempts = 1 if self.low_quota else 3
+            for attempt in range(attempts):
                 header = ""
+                if self.usage:
+                    self.usage.reserve(approval if self.low_quota else uuid4().hex, self.low_quota)
                 try:
                     response = client.get(
                         url, params=params, headers={"Accept": "application/json"}
@@ -80,7 +93,7 @@ class Adzuna:
                 except (ValueError, ValidationError):
                     raise ProviderError("Adzuna returned an unreadable search page.") from None
                 delay = retry_delay(header, attempt)
-                if attempt == 2 or delay > 10:
+                if attempt == attempts - 1 or delay > 10:
                     raise ProviderError(message)
                 self.sleep(delay)
         raise ProviderError("Adzuna request did not complete.")

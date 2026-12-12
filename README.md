@@ -32,6 +32,13 @@ Open **http://127.0.0.1:8501**. The landing page works without credentials. Set 
 | `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` | Application ID and key from [Adzuna developer registration](https://developer.adzuna.com/signup) |
 | `GEMINI_MODEL` | Defaults to `gemini-3.5-flash-lite`. Use a model available to your account with tool calling and native structured output. |
 | `ANALYSIS_WORKERS` | Defaults to 1. Set to 2 to allow two simultaneous extraction workers per run if your quota permits. |
+| `LOW_QUOTA` | Defaults to true. Only an explicit `false` enables automatic pages and retries for an evaluator using their own credentials. |
+
+### Conserving a small API allowance
+
+The default mode pauses at **Confirm one Adzuna request** after the model chooses a query. Check the title, place, period and page. Each approval permits one HTTP attempt for up to 50 ads. The next page or broader search requires a fresh decision. Choose **Finish with current results** to analyse the available evidence without another fetch. This confirmation is independent of hiring clarification and optional plan review. The sample command asks for a separate YES per page.
+
+The local ledger in `.local/usage.sqlite` counts attempts immediately before sending, including failures. It prevents replay across restarts. A crash after reservation can conservatively overcount. The estimate starts at 25 on this installation and cannot see usage elsewhere or account resets. The provider’s account dashboard is authoritative. The protected development runner also enforces an eight-attempt ceiling across runs. Keep the ledger when clearing research checkpoints.
 
 Try **Data Analyst, Bangalore** for a direct search, **Engineer, Texas** for clarification, or **Registered nurse in Toronto, night shifts** for a constrained search. Mark *Review search plan before fetching* to remove title variants, change the target or cancel before the first Adzuna call.
 
@@ -52,6 +59,7 @@ graph TD;
 	plan(plan)
 	approve(approve)
 	choose(choose)
+	confirm(confirm)
 	fetch(fetch)
 	analyse(analyse)
 	assess(assess)
@@ -67,13 +75,16 @@ graph TD;
 	approve -.-> choose;
 	assess -.-> aggregate;
 	assess -.-> broaden;
-	assess -.-> fetch;
+	assess -.-> confirm;
 	broaden --> choose;
 	choose -.-> __end__;
 	choose -.-> aggregate;
-	choose -.-> fetch;
+	choose -.-> confirm;
 	clarify -.-> __end__;
 	clarify -.-> understand;
+	confirm -.-> __end__;
+	confirm -.-> aggregate;
+	confirm -.-> fetch;
 	fetch -.-> __end__;
 	fetch -.-> analyse;
 	fetch -.-> assess;
@@ -96,7 +107,7 @@ Gemini interprets the request, proposes equivalent titles and issues a LangChain
 
 Defaults live in `scout/config.py`. A search targets 100 relevant ads and considers 30 sufficient after pagination. The initial window is 30 days. A sparse search can use unused equivalent titles and extend to 60 days, subject to a requested age limit. Country, location, geographic scope and original constraints stay attached to every round. Relevance review checks requirements such as seniority and remote work against the available text.
 
-The maximum is three rounds, 12 logical page requests and 300 retrieved rows. Each request normally asks for 25 records. Pages stop at the target, the provider’s final page, zero new records or the budget. Each HTTP call has a 10-second timeout and up to two transient retries. A long Retry-After stops the run gracefully. Model structure and invalid tool calls have separate one-repair budgets. Account quotas may be lower than the application limits. Provider match counts are recorded separately for each page/query. [Adzuna search](https://developer.adzuna.com/docs/search) · [Endpoint schema](https://developer.adzuna.com/swagger/spec/test2.json)
+The maximum is three rounds, 12 logical page requests and 300 retrieved rows. Automatic mode asks for 25 records per page. Protected mode asks for up to 50. Pages stop at the target, the provider’s final page, zero new records or the budget. Each HTTP call has a 10-second timeout. Automatic mode allows up to two transient retries. Protected mode disables retries. A long Retry-After stops the run gracefully. Model structure and invalid tool calls have separate one-repair budgets. Account quotas may be lower than the application limits. Provider match counts are recorded separately for each page/query. [Adzuna search](https://developer.adzuna.com/docs/search) · [Endpoint schema](https://developer.adzuna.com/swagger/spec/test2.json)
 
 ## Reading the brief
 
