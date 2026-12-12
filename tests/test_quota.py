@@ -96,3 +96,7 @@ def test_quota_form_survives_rerun_and_decline(tmp_path):
     assert len(calls) == 1 and app.button[1].label == "Finish with current results"
     app.button[1].click().run()
     assert not app.exception and len(app.get("download_button")) == 2 and len(calls) == 1
+    for name in ("Skills", "Compensation", "Employers", "Evidence", "Research details", "Overview"):
+        app.get("pills")[0].set_value(name).run()
+        assert not app.exception and len(calls) == 1
+        assert not any("calls left" in cap.value for cap in app.caption)

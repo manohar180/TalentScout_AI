@@ -93,6 +93,15 @@ class Gemini:
             Batch,
             "Classify every posting against the hiring request, including location and all hard "
             "constraints. Use unknown where evidence is insufficient. Return its exact opaque ID. "
+            "Judge core occupation, specialty, seniority and duties, never isolated keywords, "
+            "tools or a mention of the target role as a collaborator. Mark conflicting duties or "
+            "constraints irrelevant. Use relevant with match direct for the requested title, "
+            "or match equivalent for different wording ONLY with two distinct verbatim description "
+            "quotes of at least three words each in evidence showing the defining duties and context. "
+            "Otherwise use unknown. Explain the deciding facts. For direct and nonmatches use empty evidence. "
+            "Classify each mention separately as technical, professional, tool, interpersonal, "
+            "qualification (education), experience, licence, certification or responsibility. "
+            "Only extract short, explicit skill names, never sentences or duties as skills. "
             "For relevant postings, extract explicitly required or desired skills, licences, "
             "qualifications and certifications from description only. Return each term verbatim and "
             "a short contiguous excerpt containing that term. Explain relevance in one short sentence. "
@@ -131,7 +140,7 @@ def batches(rows, max_rows=25, token_budget=26000):
 
 def extract(brain, request, rows):
     """Re-request only missing/duplicate IDs. A bad batch cannot erase an earlier result."""
-    from .analytics import verified_skills
+    from .analytics import verified_skills, verify_match
 
     outputs = {}
     issues = []
@@ -151,6 +160,8 @@ def extract(brain, request, rows):
                 if a.id not in pending or counts[a.id] != 1:
                     continue
                 row = pending.pop(a.id)
+                if request.get("role"):
+                    a = verify_match(a, request["role"], row)
                 skills = (
                     verified_skills(a.skills, row["description"])
                     if a.relevance == "relevant"

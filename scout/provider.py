@@ -2,6 +2,7 @@
 
 import logging
 import random
+import re
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -54,7 +55,22 @@ class Adzuna:
     def page(self, query: SearchQuery, page: int, size: int, *, approval: str = "") -> Page:
         if self.low_quota and (not approval or self.usage is None):
             raise ProviderError("Confirm one Adzuna request before fetching.")
-        if query.country not in COUNTRIES or not 1 <= page <= 12 or not 1 <= size <= 50:
+        try:
+            query = SearchQuery.model_validate(query.model_dump())
+        except ValidationError:
+            raise ProviderError("Invalid search parameters. Review the search details.") from None
+        if any(
+            not re.search(r"[^\W_]", v) or re.search(r"[\x00-\x1f\x7f]|https?://", v, re.I)
+            for v in [query.title, query.location]
+        ):
+            raise ProviderError("Invalid search keywords or location. Edit the search details.")
+        if (
+            query.country not in COUNTRIES
+            or type(page) is not int
+            or type(size) is not int
+            or not 1 <= page <= 12
+            or not 1 <= size <= 50
+        ):
             raise ProviderError("Unsupported search bounds.")
         url = f"https://api.adzuna.com/v1/api/jobs/{query.country}/search/{page}"
         params = dict(
@@ -63,10 +79,9 @@ class Adzuna:
             max_days_old=query.days,
             results_per_page=size,
         )
-        if query.geography == "locality":
+        if query.geography in {"locality", "region"}:
             params["where"] = query.location
-        elif query.geography == "region":
-            params["location1"] = query.location
+
         with httpx.Client(timeout=10, transport=self.transport, follow_redirects=False) as client:
             attempts = 1 if self.low_quota else 3
             for attempt in range(attempts):
@@ -82,12 +97,38 @@ class Adzuna:
                         if len(result.results) > size:
                             raise ProviderError("Adzuna returned more items than requested.")
                         return result
+                    code = response.status_code
+                    if code >= 400:
+                        logging.getLogger(__name__).warning(
+                            "Adzuna HTTP %d country=%s geography=%s page=%d size=%d days=%d fields=%s",
+                            code,
+                            query.country,
+                            query.geography,
+                            page,
+                            size,
+                            query.days,
+                            sorted(params.keys() - self._auth.keys()),
+                        )
+                    if code == 400:
+                        raise ProviderError(
+                            "Invalid search (HTTP 400). Review the keywords and location."
+                        )
+                    if code in (401, 403):
+                        raise ProviderError(
+                            f"Search access denied (HTTP {code}). Check the service credentials."
+                        )
                     if response.status_code not in {408, 429, 500, 502, 503, 504}:
                         raise ProviderError(
                             f"Adzuna rejected the request (HTTP {response.status_code})."
                         )
                     message = f"Adzuna is unavailable (HTTP {response.status_code})."
+                    if code == 429:
+                        message = "Search rate limit reached (HTTP 429). Try again later."
+                    if code == 408:
+                        message = "The jobs service timed out (HTTP 408)."
                     header = response.headers.get("Retry-After", "")
+                except httpx.TimeoutException:
+                    message = "The jobs service timed out. Your search details are saved."
                 except httpx.TransportError:
                     message = "Adzuna could not be reached within the connection budget."
                 except (ValueError, ValidationError):

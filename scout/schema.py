@@ -71,6 +71,7 @@ class JobPosting(Model):
     url: str = ""
     contract: str = ""
     basis: str = ""
+    pay_issue: str | None = None
     predicted: bool | None = None
     disclosed: bool = False
     pay_low: float | None = None
@@ -82,12 +83,25 @@ class JobPosting(Model):
 class SkillEvidence(Model):
     term: Text
     excerpt: Annotated[str, StringConstraints(min_length=1, max_length=240)]
-    kind: Literal["skill", "qualification", "licence", "certification"]
+    kind: Literal[
+        "skill",
+        "technical",
+        "professional",
+        "tool",
+        "interpersonal",
+        "qualification",
+        "licence",
+        "certification",
+        "experience",
+        "responsibility",
+    ]
 
 
 class PostingAnalysis(Model):
     id: str
     relevance: Literal["relevant", "irrelevant", "unknown"]
+    match: Literal["direct", "equivalent"] | None = None
+    evidence: list[Text] = Field(default_factory=list, max_length=2)
     reason: Text
     skills: list[SkillEvidence] = Field(max_length=12)
 
@@ -123,6 +137,10 @@ class CompensationMetrics(Model):
     currency: str | None
     period: Period | None
     disclosed_ids: list[str]
+    exclusions: dict[str, list[str]] = Field(default_factory=dict)
+    predicted_ids: list[str] = Field(default_factory=list)
+    basis: str = ""
+    annualised_ids: list[str] = Field(default_factory=list)
     midpoints: dict[str, float]
     disclosure_rate: float
     comparable_coverage: float
@@ -139,6 +157,7 @@ class MarketMetrics(Model):
     employers: dict[str, list[str]]
     description_ids: list[str]
     skills: dict[str, list[str]]
+    qualifications: dict[str, list[str]] = Field(default_factory=dict)
     titles: dict[str, list[str]]
     compensation: CompensationMetrics
 
@@ -148,6 +167,7 @@ class Recommendation(Model):
     salary_band: tuple[float, float] | None
     salary_reason: str
     skills: list[str]
+    skills_reason: str = ""
 
 
 class HiringOutlook(Model):
@@ -198,6 +218,8 @@ class MarketBrief(Model):
             *self.metrics.age_groups.values(),
             *self.metrics.employers.values(),
             *self.metrics.skills.values(),
+            *self.metrics.qualifications.values(),
+            pay.predicted_ids,
             *self.metrics.titles.values(),
             self.metrics.description_ids,
             pay.disclosed_ids,
@@ -217,6 +239,23 @@ class MarketBrief(Model):
             raise ValueError("Inconsistent pay coverage")
         if any(set(i.ids) - ids for i in self.insights) or set(pay.midpoints) - ids:
             raise ValueError("Unknown evidence ID")
+        excluded = [pid for group in pay.exclusions.values() for pid in group]
+        if "exclusions" in pay.model_fields_set and (
+            sorted(excluded + list(pay.midpoints)) != sorted(pay.disclosed_ids)
+            or set(pay.predicted_ids) & set(pay.disclosed_ids)
+            or set(pay.annualised_ids) - set(pay.midpoints)
+        ):
+            raise ValueError("Pay exclusions do not reconcile")
+        for item in self.insights:
+            total = (
+                self.notes.unique
+                if item.metric_id == "demand"
+                else len(self.metrics.description_ids)
+                if item.metric_id.startswith("skill.")
+                else len(ids)
+            )
+            if item.denominator != total:
+                raise ValueError("Incorrect evidence denominator")
         expected = (pay.q25, pay.q75) if len(pay.midpoints) >= 5 else None
         if self.recommendation.salary_band != expected:
             raise ValueError("Salary recommendation does not match observations")

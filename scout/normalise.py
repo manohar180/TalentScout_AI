@@ -56,13 +56,13 @@ def digest(text):
 
 # Only accept a whole, explicitly labelled base-pay clause, including currency and period.
 # A bare "up to", bonus, mixed range, or unmatched suffix cannot become a fixed salary.
-AMOUNT = r"\d+(?:,\d{3})*(?:\.\d+)?"
+AMOUNT = r"\d+(?:(?:,\d{2})*,\d{3}|(?:,\d{3})+)?(?:\.\d+)?"
 CURRENCY = r"INR|USD|CAD|AUD|NZD|SGD|GBP|EUR|CHF|PLN|BRL|MXN|ZAR|[$£€₹]"
 PAY = re.compile(
-    rf"(?:^|[.;|\n]|\b)(?:base (?:pay|salary)|salary|pay rate|pay)\s*[:=]\s*"
+    rf"(?:^|[.;|\n]|\b)(?:base (?:pay|salary)|salary|pay rate|pay)(?:\s*[:=]\s*|\s+)"
     rf"(?P<currency>{CURRENCY})?\s*(?P<lo>{AMOUNT})"
-    rf"(?:\s*[-–—]\s*(?P<second>{CURRENCY})?\s*(?P<hi>{AMOUNT}))?\s*"
-    r"(?:(?:per\s+|/\s*|an?\s+)(?P<period>year|annum|month|week|day|hour)|(?P<lpa>LPA|lakhs? per annum))"
+    rf"(?:\s*(?:[-–—]|to)\s*(?P<second>{CURRENCY})?\s*(?P<hi>{AMOUNT}))?\s*"
+    r"(?:(?:per\s+|/\s*|an?\s+)(?P<period>year|annum|month|week|day|hour)|(?P<lpa>LPA|lakhs? per annum)|(?P<unit>annual(?:ly)?|yearly|monthly|hourly|/hr|/mo|/yr))"
     r"(?=\s*(?:$|[.;|](?!\d)))",
     re.I,
 )
@@ -79,18 +79,48 @@ DOLLARS = {"us": "USD", "ca": "CAD", "au": "AUD", "nz": "NZD", "sg": "SGD"}
 
 def salary(raw, description, country):
     flag = {"0": False, "false": False, "1": True, "true": True}.get(
-        str(raw.get("salary_is_predicted")).lower()
+        str(raw.get("salary_is_predicted")).strip().lower()
     )
     low, high = (number(raw.get(k)) for k in ("salary_min", "salary_max"))
-    disclosed = flag is False and bool(low or high) and not (low and high and low > high)
+    disclosed = flag is False and bool(low or high)
     values = dict(predicted=flag, disclosed=bool(disclosed))
     if flag is True:
         return values
+    if disclosed:
+        values["pay_issue"] = (
+            "Invalid range"
+            if low and high and low > high
+            else "Incomplete range"
+            if not (low and high)
+            else "Pay period and currency unavailable"
+        )
+    # Only count unambiguous labelled amounts as additional disclosures.
+    clause = re.search(
+        rf"\b(?:salary|pay rate|pay)\s*[:=]\s*(?P<open>up to|from|at least|over)?\s*(?:{CURRENCY})?\s*{AMOUNT}(?P<plus>\+)?",
+        description,
+        re.I,
+    )
+    if clause:
+        values.update(
+            disclosed=True,
+            pay_issue="Open-ended salary"
+            if clause["open"] or clause["plus"]
+            else "Insufficient pay information",
+        )
+        if clause["open"] or clause["plus"]:
+            return values
+        if re.fullmatch(
+            rf"(?:{CURRENCY})?\s*{AMOUNT}(?:\s*[-–—]\s*(?:{CURRENCY})?\s*{AMOUNT})?[.;]?",
+            description[clause.start() :].split(":", 1)[-1].strip(),
+            re.I,
+        ):
+            values["pay_issue"] = "Pay period unavailable"
     matches = list(PAY.finditer(description))
     if len(matches) != 1:
         return values
     m = matches[0]
     if m["second"] and (m["second"] or "").upper() != (m["currency"] or "").upper():
+        values["pay_issue"] = "Incompatible currency"
         return values
     currency = (m["currency"] or "").upper()
     currency = {"₹": "INR", "€": "EUR", "£": "GBP", "$": DOLLARS.get(country)}.get(
@@ -99,16 +129,32 @@ def salary(raw, description, country):
     if m["lpa"] and currency in {"", "INR"}:
         currency = "INR"
     if not currency or (m["lpa"] and currency != "INR"):
+        values.update(disclosed=True, pay_issue="Currency unavailable")
         return values
     scale = 100000 if m["lpa"] else 1
     a, b = (number(s.replace(",", "")) for s in (m["lo"], m["hi"] or m["lo"]))
+    values.update(disclosed=True, pay_issue="Invalid range")
     if a and b and a <= b and math.isfinite(b * scale):
         values.update(
             disclosed=True,
+            pay_issue=None,
             pay_low=a * scale,
             pay_high=b * scale,
             currency=currency,
-            period="year" if m["lpa"] else PERIODS[m["period"].lower()],
+            period="year"
+            if m["lpa"]
+            else PERIODS[m["period"].lower()]
+            if m["period"]
+            else {
+                "annual": "year",
+                "annually": "year",
+                "yearly": "year",
+                "monthly": "month",
+                "hourly": "hour",
+                "/hr": "hour",
+                "/mo": "month",
+                "/yr": "year",
+            }[m["unit"].lower()],
         )
     return values
 

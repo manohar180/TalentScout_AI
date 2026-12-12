@@ -67,7 +67,7 @@ def test_explicit_age_limit_survives_every_retry():
 
 
 @pytest.mark.parametrize(
-    "geography,param", [("region", "location1"), ("country", None), ("locality", "where")]
+    "geography,param", [("region", "where"), ("country", None), ("locality", "where")]
 )
 def test_geography_goes_to_correct_provider_filter(geography, param):
     def respond(request):
@@ -102,7 +102,9 @@ def test_age_boundaries_missing_fields_and_date_coverage():
 def test_sample_writer_protects_existing_outputs_and_records_actual_exchange(tmp_path):
     from datetime import UTC, datetime
 
-    runner, _, _ = fixture_runner([row(1, created=datetime.now(UTC).isoformat())], target=1)
+    runner, _, _ = fixture_runner(
+        [row(1, title="Mechanical engineer", created=datetime.now(UTC).isoformat())], target=1
+    )
     dest = tmp_path / "synthetic-verification-only"
     generate(runner, "ambiguous_request", dest)
     b = MarketBrief.model_validate_json((dest / "brief.json").read_bytes())

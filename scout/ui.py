@@ -1,4 +1,5 @@
 import secrets
+from html import escape as safe
 
 import streamlit as st
 from streamlit.web.server.starlette.starlette_app_utils import decode_xsrf_token_string
@@ -17,8 +18,9 @@ def backend(config):
 EVENTS = {
     "understand": "Interpreted the request",
     "plan": "Prepared the search plan",
-    "choose": "Validated the model’s search call",
+    "choose": "Prepared the search",
     "broaden": "Too few relevant ads. Broadened the search.",
+    "analyse": "Checked relevance and extracted requirements",
     "aggregate": "Calculated evidence and coverage",
     "report": "Prepared the brief",
     "clarify": "Saved clarification",
@@ -29,127 +31,304 @@ EVENTS = {
 def progress(name, update):
     if name == "fetch":
         item = update["logs"][-1]
+        if item.get("error"):
+            st.write(friendly(item["error"]))
+            return
         st.write(
             f"Round {item['round']}, page {item['page']} · {item['retrieved']} retrieved, {item['added']} new."
         )
+        if item["added"]:
+            st.write("Checking relevance and analysing requirements")
     elif name == "assess":
         st.write(f"{update['relevant_count']} unique relevant advertisements so far.")
     elif name in EVENTS:
         st.write(EVENTS[name])
 
 
-def results(b: MarketBrief, postings: dict, analyses: dict):
-    m, p, r = b.metrics, b.metrics.compensation, b.recommendation
-    st.subheader(f"{escape(b.role)} · {escape(b.location)}")
-    st.caption(f"Market brief · {b.as_of.date()} UTC")
-    st.write(escape(b.summary))
-    ads, employers, coverage = st.columns(3)
-    ads.metric("Relevant ads", len(m.relevant_ids))
-    employers.metric("Named employers", len(m.employers))
-    coverage.metric("Disclosed pay", f"{p.disclosure_rate:.0%}")
-    with st.container(border=True):
-        st.markdown(f"#### {b.outlook.category}")
-        st.write(b.outlook.reason)
-        st.caption(f"{b.outlook.confidence} confidence · Demand-side hiring outlook")
-    st.subheader("Compensation")
-    if p.median is not None:
-        st.write(f"Median advertised midpoint **{p.median:,.2f} {p.currency} per {p.period}**")
-        st.write(f"Middle 50% · {p.q25:,.2f} to {p.q75:,.2f}")
-    st.write(r.salary_reason)
-    st.caption(
-        f"{len(p.midpoints)} of {len(m.relevant_ids)} relevant ads supplied comparable pay ({p.comparable_coverage:.1%})."
-    )
-    left, right = st.columns(2)
-    for col, title, data, unit in [
-        (left, "Observed skills", m.skills, "Descriptions"),
-        (right, "Hiring employers", m.employers, "Ads"),
-    ]:
-        with col:
-            st.subheader(title)
-            if data:
-                st.dataframe(
-                    [{title: name, unit: len(ids)} for name, ids in list(data.items())[:8]],
-                    hide_index=True,
-                    width="stretch",
-                )
-            else:
-                st.caption("No supporting observations.")
-    st.caption(
-        f"Skill counts cover {len(m.description_ids)} available descriptions. Each ad contributes at most once per skill."
-    )
-    st.subheader("Writing the job description")
-    st.write("Suggested title · " + escape(r.title))
-    st.write("Lead with · " + (", ".join(map(escape, r.skills)) or "Insufficient skill evidence."))
-    if r.salary_band:
-        st.write(
-            f"Suggested pay band · {r.salary_band[0]:,.2f}–{r.salary_band[1]:,.2f} {p.currency} per {p.period}"
+def ranks(groups, total, limit=10):
+    if not groups:
+        st.caption("No verified observations in this sample.")
+        return
+    rows = []
+    for name, ids in list(groups.items())[:limit]:
+        share = len(ids) / max(total, 1)
+        rows.append(
+            f'<div class="rank"><span>{safe(name)}</span><span class="track"><i style="width:{share:.4%}"></i></span><span>{len(ids)} / {total} &nbsp; {share:.1%}</span></div>'
         )
-    with st.expander("Findings and supporting evidence"):
-        for i in b.insights:
-            st.write(escape(i.finding))
-            st.caption(f"{i.confidence} confidence · {len(i.ids)}/{i.denominator} · {i.metric_id}")
-            st.text(", ".join(i.ids) or "No supporting ads.")
-        if p.midpoints:
-            st.dataframe(
-                [
-                    {"Evidence ID": k, f"Midpoint ({p.currency}/{p.period})": v}
-                    for k, v in p.midpoints.items()
-                ],
-                hide_index=True,
-                width="stretch",
+    st.html('<div class="ranks">' + "".join(rows) + "</div>")
+
+
+def metrics(items):
+    st.html(
+        '<div class="facts">'
+        + "".join(f"<div>{safe(k)}<strong>{safe(str(v))}</strong></div>" for k, v in items)
+        + "</div>"
+    )
+
+
+def evidence(b, postings, analyses):
+    m = b.metrics
+    for i in b.insights:
+        st.write("**" + escape(i.finding) + "**")
+        st.caption(
+            f"{i.confidence} confidence · {i.supporting_count} of {i.denominator} · {i.supporting_count / max(1, i.denominator):.1%}"
+            + (" · Limited evidence" if i.confidence == "Low" else "")
+        )
+    choices = {i.finding: i.ids for i in b.insights if i.ids}
+    for category, groups in [
+        ("Skill", m.skills),
+        ("Employer", m.employers),
+        ("Requirement", m.qualifications),
+        ("Pay", m.compensation.exclusions),
+        ("Age", m.age_groups),
+    ]:
+        choices.update({f"{category} · {k}": ids for k, ids in groups.items() if ids})
+    choices["All relevant postings"] = m.relevant_ids
+    finding = st.selectbox("View supporting postings", list(choices))
+    ids = choices[finding]
+
+    def label(pid):
+        p = postings[pid]
+        return " — ".join(filter(None, [p["title"], p["employer"], p["location"]]))
+
+    # Index distinguishes identical titles without exposing provider IDs.
+    pid = st.selectbox(
+        f"Inspect a posting ({len(ids)} available)",
+        ids,
+        format_func=lambda x: f"{ids.index(x) + 1}. {label(x)}",
+    )
+    p, a = postings[pid], analyses[pid]
+    with st.container(border=True):
+        st.write("**" + escape(label(pid)) + "**")
+        st.caption(
+            (p["created"] or "Date unavailable")[:10] if p["created"] else "Date unavailable"
+        )
+        st.write(escape(a["reason"]))
+        for quote in a.get("evidence", []):
+            st.text(f"“{quote}”")
+        for skill in a["skills"]:
+            st.text(f"{skill['kind'].capitalize()} · {skill['term']}  —  “{skill['excerpt']}”")
+        if pid in m.compensation.midpoints:
+            st.write(
+                f"Comparable midpoint · {m.compensation.currency} {m.compensation.midpoints[pid]:,.2f} per {m.compensation.period}"
             )
-        pid = st.selectbox("Inspect a supporting posting", m.relevant_ids, index=None)
-        if pid:
-            posting = postings[pid]
-            st.text(
-                " · ".join(
-                    filter(None, [posting["title"], posting["employer"], posting["location"]])
-                )
-            )
-            st.caption(posting["created"] or "Posting date unavailable")
-            st.text(analyses[pid]["reason"])
-            for skill in analyses[pid]["skills"]:
-                st.text(f"{skill['kind'].capitalize()} · {skill['term']}\n“{skill['excerpt']}”")
+        if b.source_url:
             st.html(
                 '<a href="https://www.adzuna.co.uk/" style="display:inline-block;min-width:116px;font-size:23px;font-weight:bold;color:#176b59">Adzuna</a>'
             )
-            if posting["url"]:
-                st.link_button("Open source posting", posting["url"])
-    with st.expander("Search history, coverage and assumptions"):
-        st.text(b.notes.original)
-        for e in b.notes.exchanges:
-            st.text(" ".join(e.questions) + "\n" + e.answer)
-        for log in b.notes.searches:
-            st.text(
-                f"Round {log.round} · {log.query.title} · {log.query.location} · {log.query.days} days · "
-                f"page {log.page} · {log.valid}/{log.retrieved} valid · {log.added} new · provider matches {log.matches}"
+            if p["url"]:
+                st.link_button("Open source posting", p["url"])
+
+
+def results(b: MarketBrief, postings: dict, analyses: dict):
+    m, r, notes = b.metrics, b.recommendation, b.notes
+    p = m.compensation
+    n, d, k = len(m.relevant_ids), len(m.description_ids), len(p.midpoints)
+    logs = notes.searches
+    days = max((log.query.days for log in logs if not log.error), default=0)
+    st.subheader(escape(b.role) + " · " + escape(b.location))
+    source = f"[{b.source}]({b.source_url})" if b.source_url else b.source
+    st.caption(f"Past {days} days · {b.as_of:%d %b %Y} UTC · Vacancy and pay data from {source}")
+    with st.container(horizontal=True):
+        st.button("Start new research", on_click=reset, type="primary")
+        st.button("Edit search", on_click=reset, args=(draft(notes.original, notes.exchanges),))
+        st.download_button(
+            "Download Markdown", markdown(b), "market-brief.md", "text/markdown", on_click="ignore"
+        )
+        st.download_button(
+            "Download JSON",
+            b.model_dump_json(indent=2),
+            "market-brief.json",
+            "application/json",
+            on_click="ignore",
+        )
+    sections = ["Overview", "Compensation", "Skills", "Employers", "Evidence", "Research details"]
+    section = st.pills(
+        "Report section", sections, default=sections[0], label_visibility="collapsed", required=True
+    )
+    if section == "Overview":
+        st.write(escape(b.summary))
+        metrics(
+            [
+                ("Relevant postings", n),
+                ("Named employers", len(m.employers)),
+                ("Pay disclosed", f"{p.disclosure_rate:.1%}"),
+                ("Under 7 days", len(m.age_groups["Under 7 days"])),
+            ]
+        )
+        with st.container(border=True):
+            st.write(f"**Hiring outlook · {b.outlook.category}**")
+            st.write(escape(b.outlook.reason))
+            st.caption(
+                f"{b.outlook.confidence} confidence · Based on employer activity and recent ads. Candidate supply is unknown."
             )
-        st.write(f"{b.notes.analysed} analysed out of {b.notes.unique} unique postings.")
-        for item in [*b.notes.assumptions, *b.notes.warnings]:
-            st.write(escape(item))
-        st.write({k: len(v) for k, v in m.age_groups.items()})
-    st.caption(f"Vacancy and pay data from [{b.source}]({b.source_url})")
-    left, right = st.columns(2)
-    left.download_button(
-        "Download Markdown", markdown(b), "market-brief.md", "text/markdown", on_click="ignore"
+        st.write("**Suggested title**  ·  " + escape(r.title))
+        st.write(
+            "**Lead skills**  ·  "
+            + escape(
+                ", ".join(r.skills)
+                or "Confirm priorities with the hiring manager. See Skills for the evidence threshold."
+            )
+        )
+        st.write("**Pay guidance**  ·  " + (band(b) if r.salary_band else r.salary_reason))
+    elif section == "Compensation":
+        st.subheader("Advertised pay")
+        st.write(
+            f"{len(p.disclosed_ids)} of {n} postings disclosed pay ({p.disclosure_rate:.1%}). {k} of {n} were comparable ({p.comparable_coverage:.1%})."
+        )
+        if k:
+            st.caption(
+                f"Advertised midpoints · {p.currency} per {p.period} · Working hours {p.basis or 'unspecified'}"
+            )
+            metrics(
+                [
+                    (label, money(x, p.currency))
+                    for label, x in [
+                        ("25th percentile", p.q25),
+                        ("Median", p.median),
+                        ("75th percentile", p.q75),
+                    ]
+                ]
+            )
+            if p.annualised_ids:
+                st.caption(f"{len(p.annualised_ids)} monthly figures multiplied by 12.")
+        if r.salary_band:
+            st.write("**Suggested band** · " + band(b))
+        st.write(r.salary_reason)
+        if p.exclusions:
+            st.write("**Why some disclosed amounts could not be compared**")
+            for reason, ids in p.exclusions.items():
+                st.write(f"{reason} · {len(ids)}")
+        if p.predicted_ids:
+            st.caption(f"{len(p.predicted_ids)} predicted figures were excluded from disclosures.")
+    elif section == "Skills":
+        st.subheader("Skills in job descriptions")
+        st.caption(
+            f"{d} of {n} relevant postings included descriptions. Each posting counts once per skill."
+        )
+        if r.skills:
+            st.write("**Suggested skills** · " + escape(", ".join(r.skills)))
+        st.write(escape(r.skills_reason))
+        st.caption("Other mentions are directional. Short snippets can omit requirements.")
+        show = len(m.skills) > 10 and st.toggle("Show all skills")
+        ranks(m.skills, d, len(m.skills) if show else 10)
+        if m.qualifications:
+            st.write("**Qualifications and experience**")
+            ranks(m.qualifications, d, len(m.qualifications))
+    elif section == "Employers":
+        st.subheader("Hiring employers")
+        st.caption(
+            f"Share of {n} relevant postings · {n - sum(map(len, m.employers.values()))} without a named employer"
+        )
+        ranks(m.employers, n, len(m.employers))
+    elif section == "Evidence":
+        evidence(b, postings, analyses)
+    else:
+        st.subheader("Research coverage")
+        st.write(
+            f"{sum(log.retrieved for log in logs)} retrieved · {notes.unique} unique · {m.analysed} analysed · {notes.unique - m.analysed} unanalysed"
+        )
+        st.write(f"{n} relevant · {m.unknown} uncertain · {m.analysed - n - m.unknown} excluded")
+        st.write("**Posting age**")
+        ranks(m.age_groups, n)
+        st.write("**Original request**")
+        st.text(notes.original)
+        for e in notes.exchanges:
+            st.text(" ".join(e.questions) + "\n" + e.answer)
+        st.write("**Search coverage**")
+        for log in logs:
+            q = log.query
+            stage = (
+                "Broadened search"
+                if log.round > 1 and log.page == 1
+                else "Additional page"
+                if log.page > 1
+                else "Initial search"
+            )
+            st.text(
+                f"{stage} · {q.title} in {q.location} ({q.country.upper()}) · Past {q.days} days"
+            )
+            if log.error:
+                st.caption(friendly(log.error))
+            else:
+                st.caption(
+                    f"Page {log.page} added {log.added} unique postings from {log.retrieved} ads. The provider reported {log.matches} matches."
+                )
+        if len(logs) == 1 and (logs[0].matches or 0) > logs[0].retrieved:
+            st.caption("Only the first page was reviewed.")
+        st.write("**Assumptions and limitations**")
+        for item in [*notes.assumptions, *notes.warnings]:
+            st.write(escape(friendly(item)))
+
+
+def money(amount, currency):
+    if currency == "INR":
+        whole, decimal = f"{amount:.2f}".split(".")
+        tail = whole[-3:]
+        prefix = whole[:-3]
+        while prefix:
+            tail = prefix[-2:] + "," + tail
+            prefix = prefix[:-2]
+        return f"₹{tail}.{decimal}"
+    return f"{currency} {amount:,.2f}"
+
+
+def band(b):
+    p = b.metrics.compensation
+    return f"{money(p.q25, p.currency)} – {money(p.q75, p.currency)} per {p.period}"
+
+
+def friendly(message):
+    for term, summary in [
+        ("400", "The jobs service rejected this search. Check the location and keywords."),
+        ("401", "The jobs service could not verify access. Check your credentials."),
+        ("403", "Access to the jobs service was denied."),
+        ("429", "The service rate limit was reached. Try again later."),
+        ("timed out", "The search timed out. Your details are saved."),
+        (
+            "unavailable (HTTP",
+            "The jobs service is temporarily unavailable. Your search details are saved.",
+        ),
+        ("tool call", "The search could not be matched to the approved plan. Review your request."),
+        ("order findings", "Findings are shown in the standard order."),
+        ("duplicate IDs", "Some responses could not be matched to a unique posting."),
+        ("retry budget", "Some postings could not be analysed."),
+        ("budget", "The search stopped before reaching its target."),
+    ]:
+        if term in message:
+            return summary
+    return message
+
+
+def draft(original, exchanges):
+    return "\n".join(
+        [original, *[e.answer if hasattr(e, "answer") else e["answer"] for e in exchanges]]
     )
-    right.download_button(
-        "Download JSON",
-        b.model_dump_json(indent=2),
-        "market-brief.json",
-        "application/json",
-        on_click="ignore",
-    )
+
+
+def reset(value=""):
+    st.session_state.request_text = value
+    st.query_params.clear()
 
 
 def screen(runner=None, fixture_label=None):
-    st.set_page_config(page_title="TalentScout · Market research", layout="centered")
+    st.set_page_config(page_title="TalentScout · Market research", layout="wide")
     st.html("""<style>
-        [data-testid="stMainBlockContainer"] {padding-top:3.8rem;}
-        [data-testid="stForm"] {background:#fff;}
-        .scout-header {border-top:4px solid #176b59;border-bottom:1px solid #d4ddd7;padding:1.2rem 0 1.4rem;margin-bottom:.7rem}
-        .scout-header h1 {font-size:2.1rem;letter-spacing:-.04em;padding:0;color:#194d40}
-        .scout-header p {margin:.3rem 0 0;color:#4c6157}
+        [data-testid="stMainBlockContainer"] {max-width:1120px;padding-top:3rem;padding-bottom:3rem}
+        [data-testid="stForm"],[data-testid="stVerticalBlockBorderWrapper"] {background:#fff}
+        .scout-header {display:flex;gap:.5rem 1.3rem;align-items:baseline;flex-wrap:wrap;border-bottom:1px solid #ceded6;padding-bottom:.85rem}
+        .scout-header h1 {font-size:1.65rem;letter-spacing:-.04em;margin:0!important;padding:0!important;color:#125544}
+        .scout-header p {margin:0!important;color:#445f55}
+        [data-testid="stCaptionContainer"],[data-testid="stCaptionContainer"] p {color:#455d53!important;opacity:1!important}
+        .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr));gap:1rem;padding:1rem;background:white;border:1px solid #dbe4de;border-radius:8px;color:#496057}
+        .facts strong{display:block;font-size:1.35rem;color:#153f34;overflow-wrap:anywhere}
+        .ranks{background:white;padding:0 1rem;border:1px solid #dbe4de;border-radius:8px}
+        .rank{display:grid;grid-template-columns:minmax(0,2fr) 3fr auto;gap:1rem;align-items:center;overflow-wrap:anywhere;padding:.75rem 0;font-variant-numeric:tabular-nums}
+        .rank+.rank{border-top:1px solid #e4ebe7}
+        .track{background:#edf2ef;height:9px;border-radius:2px}
+        .track i{display:block;background:#227661;height:100%;border-radius:2px}
+        button:focus-visible{outline:3px solid #12634c;outline-offset:2px}
+        @media(max-width:640px){.rank{grid-template-columns:1fr auto;gap:.5rem}.track{grid-row:2;grid-column:1/-1}.facts{gap:.65rem;padding:.75rem}.facts strong{font-size:1.12rem}}
         </style><header class="scout-header"><h1>TalentScout</h1><p>Talent market research for hiring teams</p></header>""")
     if fixture_label:
         st.caption(fixture_label)
@@ -166,11 +345,6 @@ def screen(runner=None, fixture_label=None):
                 return
     else:
         missing = []
-    if runner and runner.usage:
-        total, _ = runner.usage.counts()
-        st.caption(
-            f"Adzuna · Estimated {max(0, 25 - total)}/25 calls left · Each request needs approval"
-        )
     # Combine a public locator with proof held by this browser. Never use a URL thread ID.
     cookie, _ = decode_xsrf_token_string(st.context.cookies.get("_streamlit_xsrf", ""))
     owner = cookie.hex() if cookie else st.session_state.setdefault("owner", secrets.token_hex(32))
@@ -181,7 +355,13 @@ def screen(runner=None, fixture_label=None):
 
     def execute(run_id, **args):
         try:
-            with st.status("Research in progress", expanded=True) as status:
+            phase = {
+                "fetch_once": "Retrieving job advertisements",
+                "decline": "Preparing your brief",
+                "approve": "Preparing the search",
+                "cancel": "Cancelling research",
+            }.get(args.get("reply", {}).get("action"), "Understanding your hiring request")
+            with st.status(phase, expanded=True) as status:
                 result = runner.run(run_id, event=progress, **args)
                 status.update(
                     label="Waiting for your input" if result.interrupts else "Research updated",
@@ -199,14 +379,23 @@ def screen(runner=None, fixture_label=None):
                 "What role are you hiring for?",
                 placeholder="Senior Data Analyst in Bengaluru, full-time, hybrid",
                 max_chars=2000,
-                height=100,
+                height=106,
+                key="request_text",
                 label_visibility="collapsed",
             )
             st.checkbox("Review search plan before fetching", key="review")
             submitted = st.form_submit_button(
                 "Research market", type="primary", disabled=bool(missing)
             )
-        st.caption("Example requests · Data Analyst, Bangalore · Registered nurse in Toronto")
+        st.caption("Try an example, then edit the request")
+        with st.container(horizontal=True):
+            for example in [
+                "Data Analyst in Bengaluru",
+                "Registered Nurse in Toronto",
+                "Mechanical Engineer in Houston",
+                "Engineer in Texas",
+            ]:
+                st.button(example, on_click=reset, args=(example,))
         if missing:
             st.info(
                 "To enable live research, set "
@@ -234,6 +423,8 @@ def screen(runner=None, fixture_label=None):
             st.text(" ".join(e["questions"]) + "\n" + e["answer"])
         if data["kind"] == "quota":
             q = data["query"]
+            total = runner.usage.counts()[0] if runner.usage else 0
+            enough = data["relevant"] >= state["minimum"]
             st.subheader("Confirm one Adzuna request")
             st.text(f"{q['title']} · {q['location']} ({q['country'].upper()})")
             st.write(
@@ -241,16 +432,24 @@ def screen(runner=None, fixture_label=None):
             )
             if state["logs"]:
                 st.write(
-                    f"{data['relevant']} relevant ads so far. Additional data requires another API call."
+                    f"{data['relevant']} relevant ads so far. The target is {state['plan']['target']}. Another {'page' if data['page'] > 1 else 'broader search'} could increase coverage."
                 )
             st.caption("This uses one call even if the request fails. Automatic retries are off.")
-            with st.form(pause.id):
+            if enough:
+                st.caption("The minimum sample is ready. You can finish now.")
+            with st.form(pause.id, enter_to_submit=False):
                 accept = st.form_submit_button(
-                    "Fetch one page", type="primary", disabled=total >= 25
+                    "Fetch one page",
+                    type="secondary" if enough else "primary",
+                    disabled=total >= 25,
                 )
                 decline = st.form_submit_button(
-                    "Finish with current results" if state["logs"] else "Cancel"
+                    "Finish with current results" if state["logs"] else "Cancel",
+                    type="primary" if enough else "secondary",
                 )
+            st.button(
+                "Edit search", on_click=reset, args=(draft(state["original"], state["exchanges"]),)
+            )
             if accept or decline:
                 execute(
                     run,
@@ -291,9 +490,11 @@ def screen(runner=None, fixture_label=None):
                 execute(run, interrupt_id=pause.id, reply=payload)
     else:
         if state.get("brief"):
-            if state["status"] == "completed_with_limitations":
-                st.caption("Completed with limitations · See search history for coverage.")
             brief = MarketBrief.model_validate(state["brief"])
+            if "skills_reason" not in state["brief"]["recommendation"]:
+                st.info(
+                    "Historical brief. The original classifications and recommendations are preserved. New research uses updated evidence checks."
+                )
             if fixture_label:
                 brief = brief.model_copy(
                     update={
@@ -306,11 +507,23 @@ def screen(runner=None, fixture_label=None):
                 )
             results(brief, state["postings"], state["analyses"])
         else:
-            st.subheader(state["status"].replace("_", " ").capitalize())
+            error = state["logs"][-1].get("error") if state["logs"] else ""
+            heading = {
+                "provider_unavailable": "Search interrupted",
+                "analysis_failed": "We couldn’t verify enough matches",
+                "no_results": "No matching advertisements",
+                "cancelled": "Research cancelled",
+                "needs_input": "More detail needed",
+                "unsupported_country": "Location outside coverage",
+            }.get(state["status"], "Research paused")
+            st.subheader("Review your search" if "400" in (error or "") else heading)
             for warning in state["warnings"]:
-                st.write(escape(warning))
-            if state["status"] == "running":
-                st.info("Execution stopped between checkpoints. Start a new search to retry.")
-        if st.button("Start new research"):
-            st.query_params.clear()
-            st.rerun()
+                st.write(escape(friendly(warning)))
+            value = draft(state["original"], state["exchanges"])
+            st.text(value)
+            if state.get("postings"):
+                st.caption(
+                    f"{len(state['postings'])} unique postings · {len(state['analyses'])} analysed · {sum(a['relevance'] == 'unknown' for a in state['analyses'].values())} uncertain before location and date checks"
+                )
+            st.button("Edit search", on_click=reset, args=(value,), type="primary")
+            st.button("Start new research", on_click=reset)

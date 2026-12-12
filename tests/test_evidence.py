@@ -35,7 +35,8 @@ def test_hand_calculated_reference():
     assert (p.q25, p.median, p.q75) == (17.5, 25, 32.5)
     assert {k: len(v) for k, v in m.skills.items()} == {"CPR": 4, "SQL": 1}
     assert [(k, len(v)) for k, v in m.employers.items()] == [("East Clinic", 3), ("West Clinic", 3)]
-    assert b.recommendation.salary_band is None and b.recommendation.skills == ["CPR", "SQL"]
+    assert b.recommendation.salary_band is None and b.recommendation.skills == ["CPR"]
+    assert "SQL" not in b.recommendation.skills
     assert len(b.summary.split(". ")) == 2
     rendered = markdown(b)
     assert "83.3%" in rendered and "66.7%" in rendered and "17.50" in rendered
@@ -185,7 +186,17 @@ def test_dominant_employer_and_pay_coverage_are_visible():
 
 
 def test_observed_generic_title_cannot_replace_requested_specialty():
-    runner, _, _ = fixture_runner([row(1, title="Coordinator")], target=1)
+    runner, _, _ = fixture_runner(
+        [
+            row(
+                1,
+                title="Coordinator",
+                description="Coordinate patient care and schedule patient referrals",
+            ),
+            row(2),
+        ],
+        target=1,
+    )
     assert begin(runner).values["brief"]["recommendation"]["title"] == "Care coordinator"
 
 

@@ -22,7 +22,7 @@ def outlook(metrics, quality):
         return HiringOutlook(
             category="Competitive",
             confidence="Low",
-            reason="Use a competitive planning assumption because the sample gives limited evidence of hiring difficulty.",
+            reason=f"With {employers} named employers and {recent} recent ads among {n} postings, evidence is too limited to judge hiring difficulty.",
         )
     if employers >= 15 and recent / n >= 0.5:
         category, reason = (
@@ -113,16 +113,52 @@ def make_brief(state, brain):
     # Keep the model's lead finding and reserve space for each market dimension.
     priorities = [order[0], "recent", "salary", "skill.0", *order]
     insights = [candidates[k] for k in dict.fromkeys(priorities) if k in candidates][:5]
-    approved = {t.casefold() for t in state["plan"]["titles"]}
-    title = next((t for t in m.titles if t.casefold() in approved), request["role"])
+    # A lead requirement must recur across independent employers with adequate coverage.
+    d = len(m.description_ids)
+    employer_of = {pid: name for name, ids in m.employers.items() for pid in ids}
+    leads = [
+        name
+        for name, ids in m.skills.items()
+        if d >= 5
+        and d / n >= 0.6
+        and quality >= 0.6
+        and len(ids) >= 3
+        and len(ids) / d >= 0.1
+        and len({employer_of[pid] for pid in ids if pid in employer_of}) >= 2
+    ][:3]
+    policy = "Lead skills require at least 3 mentions across 2 named employers and 10% of descriptions, with at least 5 descriptions and 60% coverage of both descriptions and resolved classifications."
+    if leads:
+        strong = [
+            name for name in leads if strength(len(m.skills[name]), min(quality, d / n)) == "High"
+        ]
+        tentative = [name for name in leads if name not in strong]
+        support = ("Strong priorities · " + ", ".join(strong) + ". " if strong else "") + (
+            "Directional priorities · "
+            + ", ".join(tentative)
+            + ". Validate these with the hiring manager. "
+            if tentative
+            else ""
+        )
+        policy = support + policy
+    title = request["role"]
     rec = Recommendation(
         title=title,
-        skills=list(m.skills)[:3],
+        skills=leads,
+        skills_reason=policy
+        if leads
+        else f"No skill cleared the evidence threshold for {title}. Confirm priorities with the hiring manager. "
+        + policy,
         salary_band=(pay.q25, pay.q75) if k >= 5 else None,
         salary_reason=(
             f"Middle half of {k} comparable advertised midpoints in {pay.currency} per {pay.period}."
             if k >= 5
-            else f"The sample contains {k} comparable pay observations. Five are required to suggest a band."
+            else (
+                "No postings disclosed pay. Confirm base pay with employers before setting a band."
+                if not pay.disclosed_ids
+                else "None of the disclosed amounts could be compared. Confirm base pay and pay periods with employers."
+                if not k
+                else f"Only {k} comparable figures were available. Verify at least five before setting a band."
+            )
         ),
     )
     assumptions = [
@@ -130,7 +166,7 @@ def make_brief(state, brain):
         *request.get("constraints", []),
         "One Adzuna sample of advertisements. Candidate supply and actual vacancies are unobserved.",
         "Skills reflect available snippets. An omitted mention may appear in the full description.",
-        "Pay uses a single currency and period. No imputation, currency conversion or annualisation.",
+        "Pay uses a single currency and period. Monthly base pay is multiplied by 12. Other periods remain separate. Unspecified hours form their own group.",
     ]
     if n < min(state["plan"]["target"], state["minimum"]):
         warnings.append("The search ended below the minimum relevant sample.")
@@ -149,18 +185,42 @@ def make_brief(state, brain):
         unique=unique,
         analysed=m.analysed,
     )
+    signal = outlook(m, quality)
+    competition = {
+        "Competitive": "plan for competition",
+        "Hard to fill": "allow extra sourcing time",
+        "Favourable": "test a focused campaign",
+    }[signal.category]
+    recent_count = len(recent)
+    action = (
+        f"Consider highlighting {leads[0]} in the {title} description ({len(m.skills[leads[0]])} of {d} descriptions)"
+        if leads
+        else f"Confirm the essential skills for {title} before advertising"
+    )
+    pay_line = (
+        f"use {pay.currency} {pay.q25:,.2f}–{pay.q75:,.2f} per {pay.period} as a starting range from {k} comparable ads"
+        if rec.salary_band
+        else (
+            f"verify pay separately because only {k} of {n} ads supplied comparable figures"
+            if k
+            else "check pay with employers because the sample lacks comparable figures"
+        )
+    )
     return MarketBrief(
         role=request["role"],
         location=request["location"],
         as_of=state["as_of"],
         summary=(
-            f"The Adzuna sample contained {n} relevant advertisements for {request['role']} in "
-            f"{request['location']}, spanning {len(m.employers)} named employers. "
-            f"Of those ads, {len(pay.disclosed_ids)} disclosed pay and {k} supplied comparable figures."
+            (
+                f"The {request['location']} sample offers limited evidence of competition across {n} postings. "
+                if signal.confidence == "Low"
+                else f"Across {len(m.employers)} employers in the {request['location']} sample, {recent_count} recent ads suggest you should {competition}. "
+            )
+            + f"{action} and {pay_line}."
         ),
         insights=insights,
         recommendation=rec,
-        outlook=outlook(m, quality),
+        outlook=signal,
         metrics=m,
         notes=notes,
     )
@@ -188,7 +248,13 @@ def markdown(b: MarketBrief) -> str:
         f"Confirmed disclosure {p.disclosure_rate:.1%} ({len(p.disclosed_ids)}/{len(m.relevant_ids)}). "
         f"Comparable coverage {p.comparable_coverage:.1%} ({len(p.midpoints)}/{len(m.relevant_ids)}).",
     ]
+    lines.extend(f"{escape(reason)} · {len(ids)}" for reason, ids in p.exclusions.items())
+    if p.predicted_ids:
+        lines.append(f"Predicted pay excluded from disclosures · {len(p.predicted_ids)}")
     if p.median is not None:
+        lines.append(
+            f"Employment basis · {escape(p.basis)} · Monthly amounts converted to yearly · {len(p.annualised_ids)}"
+        )
         lines.append(
             f"Advertised midpoint distribution ({p.currency}/{p.period}) · P25 {p.q25:,.2f} · Median {p.median:,.2f} · P75 {p.q75:,.2f}."
         )
@@ -203,12 +269,19 @@ def markdown(b: MarketBrief) -> str:
                 else ""
             )
             + r.salary_reason,
+            escape(r.skills_reason),
             "## Observed skills",
             "\n".join(
                 f"- {escape(k)} · {len(v)}/{len(m.description_ids)} descriptions"
                 for k, v in list(m.skills.items())[:10]
             )
             or "No verified mentions.",
+            "## Additional requirements",
+            "\n".join(
+                f"- {escape(k)} · {len(v)}/{len(m.description_ids)} descriptions"
+                for k, v in m.qualifications.items()
+            )
+            or "None verified.",
             "## Hiring employers",
             "\n".join(
                 f"- {escape(k)} · {len(v)} {'ad' if len(v) == 1 else 'ads'}"
@@ -219,7 +292,7 @@ def markdown(b: MarketBrief) -> str:
             ", ".join(f"{k} · {len(v)}" for k, v in m.age_groups.items()),
             "## Run notes",
             f"Request · {escape(b.notes.original)}",
-            f"{b.notes.analysed} analysed / {b.notes.unique} unique advertisements.",
+            f"{b.notes.analysed} analysed / {b.notes.unique} unique advertisements. {len(m.relevant_ids)} relevant, {m.unknown} uncertain, {m.analysed - m.unknown - len(m.relevant_ids)} excluded, {b.notes.unique - m.analysed} unanalysed.",
         ]
     )
     for exchange in b.notes.exchanges:
@@ -240,10 +313,8 @@ def markdown(b: MarketBrief) -> str:
         [
             *map(escape, b.notes.assumptions),
             *map(escape, b.notes.warnings),
-            "## Evidence references",
+            "Posting references are available in the JSON export.",
         ]
     )
-    for i in b.insights:
-        lines.append(f"{escape(i.metric_id)} · " + (", ".join(i.ids) or "No supporting postings."))
     lines.append(f"Source · [{b.source}]({b.source_url})")
     return "\n\n".join(lines) + "\n"

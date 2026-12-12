@@ -79,14 +79,25 @@ class Brain:
             rel = {"Unrelated": "irrelevant", "Uncertain": "unknown"}.get(r["title"], "relevant")
             skills = [
                 SkillEvidence(
-                    term=term, excerpt=term, kind="certification" if term == "CPR" else "skill"
+                    term=term,
+                    excerpt=term,
+                    kind="certification"
+                    if term == "CPR" and "CPR certification" in r["description"]
+                    else "skill",
                 )
                 for term in ["CPR", "Cardiopulmonary Resuscitation", "SQL", "CAD", "GD&T"]
                 if term in r["description"]
             ]
             results.append(
                 PostingAnalysis(
-                    id=r["id"], relevance=rel, reason="Synthetic relevance label.", skills=skills
+                    id=r["id"],
+                    relevance=rel,
+                    match="equivalent" if r["title"] == "Coordinator" else "direct",
+                    evidence=["Coordinate patient care", "schedule patient referrals"]
+                    if r["title"] == "Coordinator"
+                    else [],
+                    reason="Synthetic relevance label.",
+                    skills=skills,
                 )
             )
         return Batch(results=results)

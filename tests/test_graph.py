@@ -32,7 +32,7 @@ def test_ambiguity_pauses_and_is_bounded(prompt):
 
 def test_reopen_sqlite_and_consume_interrupt_once(tmp_path):
     path = tmp_path / "sample.db"
-    jobs = Jobs([row(1)])
+    jobs = Jobs([row(1, title="Mechanical engineer")])
     with sqlite3.connect(path, check_same_thread=False) as conn:
         runner, _, _ = fixture_runner(saver=SqliteSaver(conn), jobs=jobs)
         paused = begin(runner, "Engineer, Texas")

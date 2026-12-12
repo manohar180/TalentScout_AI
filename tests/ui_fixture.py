@@ -10,8 +10,20 @@ from tests.fixtures import Brain, Jobs, fixture_runner, row
 
 
 class ScenarioBrain(Brain):
+    def batch(self, request, rows):
+        from scout.schema import SkillEvidence
+
+        batch = super().batch(request, rows)
+        for a in batch.results:
+            if a.skills and a.skills[0].term == "CAD":
+                term = "Computer aided engineering and finite element analysis"
+                a.skills.append(SkillEvidence(kind="technical", term=term, excerpt=term))
+        return batch
+
     def intake(self, original, exchanges):
         result = super().intake(original, exchanges)
+        if original == "Invalid search":
+            result.role = original
         if original == "Provider failure":
             result.role = "Provider failure"
         if original == "Sparse request":
@@ -20,11 +32,18 @@ class ScenarioBrain(Brain):
 
 
 class ScenarioJobs(Jobs):
-    def page(self, query, page, size):
+    low_quota = True
+
+    def page(self, query, page, size, *, approval):
+        assert approval
+        if query.title == "Invalid search":
+            raise ProviderError("Invalid search (HTTP 400).")
         if query.title == "Provider failure":
             raise ProviderError("Adzuna is unavailable (HTTP 503).")
         if query.title == "Sparse request":
-            return Jobs([row(1, created=datetime.now(UTC).isoformat())]).page(query, page, size)
+            return Jobs([row(1, title=query.title, created=datetime.now(UTC).isoformat())]).page(
+                query, page, size
+            )
         return super().page(query, page, size)
 
 
@@ -34,9 +53,13 @@ def fixture():
         row(
             i,
             title="Mechanical engineer",
-            company={"display_name": "Example Fabrication" if i % 2 else "Example Design"},
+            company={
+                "display_name": "Example Fabrication"
+                if i % 2
+                else "Example Design and Advanced Industrial Manufacturing Research Partnership"
+            },
             created=(datetime.now(UTC) - timedelta(days=i)).isoformat(),
-            description=f"CAD and GD&T required. Salary: USD {30 + i}/hour.",
+            description=f"CAD and GD&T required. Computer aided engineering and finite element analysis. Salary: USD {30 + i}/hour.",
         )
         for i in range(8)
     ]
