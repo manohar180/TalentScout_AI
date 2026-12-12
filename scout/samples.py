@@ -29,6 +29,8 @@ def prepare(runner, case, run):
             interrupt_id=state.interrupts[0].id,
             reply={"action": "continue", "answer": "Mechanical engineer in Houston, Texas."},
         )
+    if state.interrupts and state.interrupts[0].value["kind"] == "clarification":
+        raise ValueError("Unexpected further clarification. No provider page was approved.")
     return state
 
 
@@ -52,7 +54,25 @@ def generate(runner, case, dest):
         )
         action = "fetch_once" if answer == "YES" else "decline"
         state = runner.run(run, interrupt_id=pause.id, reply={"action": action})
+    if state.values.get("brief"):
+        verify_case(case, MarketBrief.model_validate(state.values["brief"]))
     export(state, dest)
+
+
+def verify_case(case, brief):
+    clear = case == "clear_request"
+    expected = (
+        ("data analyst", {"bengaluru", "bangalore"})
+        if clear
+        else ("mechanical engineer", {"houston"})
+    )
+    if (
+        brief.role.casefold() != expected[0]
+        or brief.location.casefold().split(",")[0].strip() not in expected[1]
+        or brief.notes.original != CASES[case]
+        or bool(brief.notes.exchanges) == clear
+    ):
+        raise ValueError("The completed search did not match the requested sample workflow.")
 
 
 def export(state, dest):
@@ -119,7 +139,9 @@ def reprocess(case, dest, folder=ROOT / ".local"):
     req = state["request"]
     for p in state["postings"].values():
         parsed = salary({"salary_is_predicted": p["predicted"]}, p["description"], req["country"])
-        if parsed.get("period") and not p.get("period"):
+        if parsed.get("period") and (
+            not p.get("period") or parsed.get("pay_excerpt") == p.get("pay_excerpt")
+        ):
             p.update(parsed)
         elif p["disclosed"] and not p.get("period"):
             p["currency"] = p.get("currency") or LOCAL_CURRENCY.get(req["country"])
@@ -139,8 +161,14 @@ def reprocess(case, dest, folder=ROOT / ".local"):
         metrics=metrics.model_dump(), warnings=[note, *state.get("warnings", []), *warnings]
     )
     brief = make_brief(state, OfflineOrder())
+    verify_case(case, brief)
     state["brief"] = brief.model_dump(mode="json")
     export(SimpleNamespace(interrupts=(), values=state), dest)
+
+
+def confirm_model_call(number):
+    if input(f"Allow Gemini request {number} in this run? Type YES to proceed. ") != "YES":
+        raise SystemExit("Stopped before contacting Gemini.")
 
 
 def main():
@@ -161,8 +189,12 @@ def main():
             for case in cases:
                 reprocess(case, args.output / case)
             return
-        runner = live_runner({**configuration(), "REQUIRE_FETCH_CONFIRMATION": "true"})
+        runner = live_runner(
+            {**configuration(), "REQUIRE_FETCH_CONFIRMATION": "true", "ANALYSIS_WORKERS": "1"},
+            before_model_call=confirm_model_call,
+        )
         for case in cases:
+            print(CASES[case])
             generate(runner, case, args.output / case)
     except (OSError, sqlite3.Error) as exc:
         parser.exit(

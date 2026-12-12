@@ -110,7 +110,8 @@ def classify(exc):
 
 
 class CallBudget:
-    def __init__(self, used=0):
+    def __init__(self, used=0, before_call=None):
+        self.before_call = before_call
         self.used = used
         self.lock = Lock()
         self.blocked = None
@@ -121,6 +122,8 @@ class CallBudget:
                 raise ModelFailure(self.blocked)
             if self.used >= MAX_CALLS:
                 raise ModelFailure("budget")
+            if self.before_call:
+                self.before_call(self.used + 1)
             self.used += 1
 
 

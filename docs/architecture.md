@@ -6,11 +6,11 @@ The typed state keeps the original request, clarifications, constraints and plan
 
 Gemini interprets language and chooses a search through a bound LangChain tool. Python checks the arguments against the approved options and controls the endpoint and pagination. After deduplication, LangGraph Send distributes batches to workers. Tool-free extraction treats ad text as untrusted input. Workers return individual classifications and quoted terms. A small registry recovers explicit skill mentions that the model missed.
 
-Python counts each skill once per relevant posting and computes quartiles across comparable salary midpoints. It checks relevance before deciding whether to retrieve another page or broaden the search. A large response can still contain very few matches. Two expansions are allowed within the hiring constraints. Pydantic validates the evidence counts and pay coverage before the same brief is rendered for the interface, JSON and Markdown.
+Python counts each skill once per relevant posting and computes the mean and quartiles across all comparable salary midpoints. It checks relevance before deciding whether to retrieve another page or broaden the search. A large response can still contain very few matches. Two expansions are allowed within the hiring constraints. Pydantic validates the evidence counts and pay coverage before the same brief is rendered for the interface, JSON and Markdown.
 
 ## Human-in-the-loop
 
-An ambiguous request triggers one to three questions through interrupt(). SQLite preserves the thread while the user considers the answer. Command resumes the outstanding interrupt on that thread. The graph then interprets the original request with the answers. Clear requests skip clarification. An optional plan review and a separate confirmation for each protected provider attempt give users control over scope and cost. A stale submission cannot resume an interrupt twice.
+An ambiguous request triggers one to three questions through interrupt(). SQLite preserves the thread while the user considers the answer. Command resumes the outstanding interrupt on that thread. The graph then interprets the original request with the answers. Clear requests skip clarification. An optional plan review and a separate confirmation for each protected provider attempt give users control over scope and cost. The runner rejects stale replies. A separate SQLite Store remembers an optional currency across research threads for the same browser. This keeps preference changes independent of saved evidence.
 
 ## Failure modes
 

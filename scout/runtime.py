@@ -8,7 +8,7 @@ from threading import RLock
 
 from dotenv import dotenv_values
 from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.store.memory import InMemoryStore
+from langgraph.store.sqlite import SqliteStore
 from langgraph.types import Command, Overwrite
 
 from .config import ROOT, Limits, RequestPolicy
@@ -38,6 +38,7 @@ def configuration(secrets=None):
             "ADZUNA_LOCAL_LIMIT",
             "ADZUNA_MAX_PAGES",
             "ADZUNA_PAGE_SIZE",
+            "HOSTED_SESSION_LIMIT",
         )
     }
 
@@ -48,11 +49,35 @@ def browser_thread(locator: str, owner: str) -> str | None:
     return hashlib.sha256(f"{owner}|{locator}".encode()).hexdigest()
 
 
-class Preferences:
-    """Browser-scoped opt-in memory across threads for this server process."""
+def hosted_limit(shared_secrets, settings):
+    if not any(shared_secrets.get(k) for k in REQUIRED):
+        return None
+    try:
+        return max(0, int(settings.get("HOSTED_SESSION_LIMIT") or 5))
+    except (ValueError, TypeError):
+        return 0
 
-    def __init__(self):
-        self.store = InMemoryStore()
+
+def admit_run(session, token, limit):
+    """The token belongs to one rendered intake form, never a resume or download."""
+    if session.get("submitted_form") == token:
+        return False
+    count = session.get("new_runs", 0)
+    if limit is not None and count >= limit:
+        return False
+    session["submitted_form"] = token
+    session["new_runs"] = count + 1
+    return True
+
+
+class Preferences:
+    """Opt-in currency keyed by the browser identity, independent of research threads."""
+
+    def __init__(self, path=":memory:"):
+        self.store = SqliteStore(
+            sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        )
+        self.store.setup()
 
     def namespace(self, owner):
         if not owner:
@@ -74,8 +99,9 @@ class Preferences:
 
 
 class Runner:
-    def __init__(self, graph, usage=None):
-        self.preferences = Preferences()
+    def __init__(self, graph, usage=None, preferences=None, before_model_call=None):
+        self.before_model_call = before_model_call
+        self.preferences = preferences or Preferences()
         self.graph = graph
         self.usage = usage
         self.locks = [RLock() for _ in range(32)]
@@ -151,7 +177,9 @@ class Runner:
                 if not interrupt_id or interrupt_id not in active:
                     return state
                 payload = Command(resume={interrupt_id: reply})
-            token = current_budget.set(CallBudget(state.values.get("model_calls", 0)))
+            token = current_budget.set(
+                CallBudget(state.values.get("model_calls", 0), self.before_model_call)
+            )
             try:
                 for step in self.graph.stream(payload, thread(run), stream_mode="updates"):
                     for name, update in step.items():
@@ -162,7 +190,7 @@ class Runner:
                 current_budget.reset(token)
 
 
-def live_runner(config, *, development=False):
+def live_runner(config, *, development=False, before_model_call=None):
     if any(not config[k] for k in REQUIRED):
         raise ValueError("Gemini and Adzuna credentials are required.")
     policy = RequestPolicy.load(config)
@@ -193,4 +221,9 @@ def live_runner(config, *, development=False):
         usage=usage,
         require_fetch_confirmation=limited,
     )
-    return Runner(build_graph(brain, provider, saver, limits), usage if limited else None)
+    return Runner(
+        build_graph(brain, provider, saver, limits),
+        usage if limited else None,
+        Preferences(folder / "preferences.sqlite"),
+        before_model_call,
+    )

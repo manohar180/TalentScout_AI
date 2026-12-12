@@ -108,6 +108,15 @@ def make_brief(state, brain):
         n,
         strength(len(recent), min(quality, 1 - len(m.age_groups["Unknown or future"]) / max(1, n))),
     )
+    if len(m.employers) >= 3:
+        leading = [pid for group in list(m.employers.values())[:3] for pid in group]
+        add(
+            "concentration",
+            f"The three largest named employers account for {len(leading)} of {n} relevant ads ({len(leading) / n:.1%}).",
+            leading,
+            n,
+            strength(len(leading), min(quality, known_employers / n)),
+        )
     for i, (name, ids) in enumerate(list(m.employers.items())[:3]):
         add(f"employer.{i}", f"{name} advertised {len(ids)} of the {n} relevant postings.", ids, n)
     for i, (name, ids) in enumerate(list(m.skills.items())[:5]):
@@ -150,7 +159,9 @@ def make_brief(state, brain):
         warnings.append("The model could not order findings. The standard evidence order was used.")
     # The model breaks ties within each evidence tier. Never lead with a secondary skill.
     priorities = list(
-        dict.fromkeys(["demand", "skill.0", "salary", "recent", "employer.0", *order])
+        dict.fromkeys(
+            ["demand", "skill.0", "salary", "recent", "concentration", "employer.0", *order]
+        )
     )
     insights = [candidates[key] for key in priorities if key in candidates][:5]
     insights.sort(
@@ -227,7 +238,7 @@ def make_brief(state, brain):
                 if not pay.disclosed_ids
                 else "None of the disclosed amounts could be compared. Confirm base pay and pay periods with employers."
                 if not k
-                else f"Comparable observations · {k}. Verify at least {BAND_MINIMUM} before setting a band."
+                else f"The sample is too small for a market benchmark ({k} comparable). Verify at least {BAND_MINIMUM} before setting a band."
             )
         ),
     )
@@ -253,6 +264,7 @@ def make_brief(state, brain):
             f"{m.unknown} analysed {'posting' if m.unknown == 1 else 'postings'} had uncertain relevance."
         )
     notes = RunNotes(
+        plan=state["plan"],
         original=state["original"],
         exchanges=state["exchanges"],
         assumptions=assumptions,
@@ -264,11 +276,6 @@ def make_brief(state, brain):
         deterministic_ids=rule_ids,
     )
     signal = outlook(m, quality)
-    competition = {
-        "Competitive": "plan for competition",
-        "Hard to fill": "allow extra sourcing time",
-        "Favourable": "test a focused campaign",
-    }[signal.category]
     recent_count = len(recent)
     action = (
         f"Consider highlighting {leads[0]} in the {title} description ({len(m.skills[leads[0]])} of {d} descriptions)"
@@ -294,7 +301,7 @@ def make_brief(state, brain):
             (
                 f"The {request['location']} sample offers limited evidence of competition across {n} postings. "
                 if signal.confidence == "Low"
-                else f"Across {len(m.employers)} employers in the {request['location']} sample, {recent_count} recent ads suggest you should {competition}. "
+                else f"The {request['location']} sample spans {len(m.employers)} named employers, with {recent_count} of {n} ads posted in the last seven days. "
             )
             + f"{action} and {pay_line}."
         ),
@@ -350,7 +357,16 @@ def markdown(b: MarketBrief) -> str:
         )
     if p.currency:
         lines.append(f"Currency · {p.currency} · Period · {p.period or 'unavailable'}")
+    if p.count:
+        lines.append(
+            f"Observed range of advertised midpoints · {p.display['observed']} ({p.count} {'posting' if p.count == 1 else 'postings'})"
+        )
     if len(p.midpoints) >= DISPLAY_MINIMUM:
+        lines.append(f"Average salary · {p.display['mean']}  \nMiddle 50% · {p.display['middle']}")
+        if p.count < BAND_MINIMUM:
+            lines.append(
+                "Preliminary distribution · Low confidence. Too few observations to set a hiring band."
+            )
         lines.append(
             f"Employment basis · {escape(p.basis)} · Monthly amounts converted to yearly · {len(p.annualised_ids)}"
         )
@@ -397,6 +413,10 @@ def markdown(b: MarketBrief) -> str:
                 "Questions · " + escape(" ".join(exchange.questions)),
                 "Answer · " + escape(exchange.answer),
             ]
+        )
+    if b.notes.plan:
+        lines.append(
+            f"Plan · {escape(', '.join(b.notes.plan.titles))} · {b.notes.plan.days} days initially · target {b.notes.plan.target} relevant postings"
         )
     for log in b.notes.searches:
         lines.append(

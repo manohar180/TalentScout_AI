@@ -10,8 +10,9 @@ from .normalise import LOCAL_CURRENCY
 from .pay import pay_label
 from .reliability import MAX_CALLS, MAX_RETRIES, MESSAGES
 from .report import escape, markdown
-from .runtime import REQUIRED, browser_thread, configuration, live_runner
+from .runtime import REQUIRED, admit_run, browser_thread, configuration, hosted_limit, live_runner
 from .schema import DISPLAY_MINIMUM, JobPosting, MarketBrief
+from .workspace import distribution, header, next_step, previews, saved_reports
 
 
 @st.cache_resource
@@ -78,6 +79,11 @@ def evidence(b, postings, analyses):
             f"{i.confidence} confidence · {i.supporting_count} of {i.denominator} · {i.supporting_count / max(1, i.denominator):.1%}"
             + (" · Limited evidence" if i.confidence == "Low" else "")
         )
+    if not postings:
+        st.info(
+            "This saved report contains aggregate findings. Posting references are available in the original JSON. Individual advertisements are private."
+        )
+        return
     choices = {i.finding: i.ids for i in b.insights if i.ids}
     for category, groups in [
         ("Skill", m.skills),
@@ -158,65 +164,112 @@ def restore_pay(b: MarketBrief, postings: dict):
     return b
 
 
-def results(b: MarketBrief, postings: dict, analyses: dict):
+def results(b: MarketBrief, postings: dict, analyses: dict, *, saved=None):
+    legacy = bool(saved and not b.recommendation.skills_reason)
     b = restore_pay(b, postings)
     m, r, notes = b.metrics, b.recommendation, b.notes
     p = m.compensation
     n, d, k = len(m.relevant_ids), len(m.description_ids), len(p.midpoints)
     logs = notes.searches
     days = max((log.query.days for log in logs if not log.error), default=0)
+    if saved:
+        st.caption(
+            "Saved report · Original research" + (" · Earlier methodology" if legacy else "")
+        )
     st.subheader(escape(b.role) + " · " + escape(b.location))
     source = f"[{b.source}]({b.source_url})" if b.source_url else b.source
     st.caption(f"Past {days} days · {b.as_of:%d %b %Y} UTC · Vacancy and pay data from {source}")
     with st.container(horizontal=True):
-        st.button("Start new research", on_click=reset, type="primary")
-        st.button("Edit search", on_click=reset, args=(draft(notes.original, notes.exchanges),))
+        st.button("Start new research", on_click=reset, type="primary", icon=":material/add:")
+        st.button(
+            "Edit search",
+            on_click=reset,
+            args=(draft(notes.original, notes.exchanges),),
+            type="tertiary",
+        )
         st.download_button(
-            "Download Markdown", markdown(b), "market-brief.md", "text/markdown", on_click="ignore"
+            "Download Markdown",
+            saved[1] if saved else markdown(b),
+            "market-brief.md",
+            "text/markdown",
+            on_click="ignore",
         )
         st.download_button(
             "Download JSON",
-            b.model_dump_json(indent=2),
+            saved[0] if saved else b.model_dump_json(indent=2),
             "market-brief.json",
             "application/json",
             on_click="ignore",
         )
     sections = ["Overview", "Compensation", "Skills", "Employers", "Evidence", "Research details"]
-    section = st.pills(
-        "Report section", sections, default=sections[0], label_visibility="collapsed", required=True
-    )
+    with st.container(key="navigation"):
+        section = st.pills(
+            "Report section",
+            sections,
+            default=sections[0],
+            label_visibility="collapsed",
+            required=True,
+        )
     if section == "Overview":
-        st.write(escape(b.summary).replace("$", r"\$"))
+        with st.container(key="overview_summary"):
+            st.write(escape(b.summary).replace("$", r"\$"))
         metrics(
             [
                 ("Relevant postings", n),
                 ("Named employers", len(m.employers)),
                 ("Pay disclosed", f"{p.disclosure_rate:.1%}"),
-                ("Under 7 days", len(m.age_groups["Under 7 days"])),
+                ("Median salary", p.display["median"])
+                if k >= DISPLAY_MINIMUM
+                else ("Posted in last 7 days", len(m.age_groups["Under 7 days"])),
             ]
         )
-        with st.container(border=True):
-            st.write(f"**Hiring outlook · {b.outlook.category}**")
-            st.write(escape(b.outlook.reason))
-            st.caption(
-                f"{b.outlook.confidence} confidence · Based on employer activity and recent ads. Candidate supply is unknown."
+        with st.container(key="outlook", border=True):
+            st.write(
+                f"**Hiring outlook · {b.outlook.category}** &nbsp; {b.outlook.confidence} confidence"
             )
-        st.write("**Suggested title**  ·  " + escape(r.title))
-        if r.title_reason:
-            st.caption(escape(r.title_reason))
-        st.write(
-            "**Lead skills**  ·  "
-            + escape(", ".join(r.skills) or r.skills_reason.split("Lead skills require")[0])
-        )
-        st.write(
-            "**Pay guidance**  ·  "
-            + (p.display["band"].replace("$", r"\$") if r.salary_band else r.salary_reason)
-        )
-        if not k and 0 < len(p.observations) <= 3:
-            for obs in p.observations.values():
-                st.text(f"{obs.employer or 'Employer unavailable'} · {obs.display}")
-        if p.currency_note:
-            st.caption(p.currency_note)
+            st.write(escape(b.outlook.reason))
+        left, right = st.columns([1.1, 1])
+        with left:
+            with st.container(border=True, key="strategy"):
+                st.subheader("Hiring strategy")
+                st.write("**Suggested title**  ·  " + escape(r.title))
+                if r.title_reason:
+                    st.caption(escape(r.title_reason))
+                if legacy:
+                    st.caption(
+                        "Historical skill recommendations include unfiltered requirements. See the original downloads for the full record."
+                    )
+                elif r.skills:
+                    st.write("**Priority skills**  ·  " + escape(", ".join(r.skills)))
+                if m.qualifications:
+                    st.write(
+                        "**Most frequent requirement**  ·  " + escape(next(iter(m.qualifications)))
+                    )
+                st.write(
+                    "**Pay guidance**  ·  "
+                    + (p.display["band"].replace("$", r"\$") if r.salary_band else r.salary_reason)
+                )
+                if p.currency_note:
+                    st.caption(p.currency_note)
+                if not legacy:
+                    st.write("**Next step**")
+                    st.write(escape(next_step(b)))
+        with right:
+            if m.skills:
+                st.write("**Observed requirements**" if legacy else "**Leading observed skills**")
+                ranks(m.skills, d, 4)
+                st.caption(f"Share of {d} available descriptions. Each ad counts once per term.")
+            if k >= DISPLAY_MINIMUM:
+                distribution(p)
+                st.caption("Middle 50% · " + p.display["middle"].replace("$", r"\$"))
+            elif p.observations:
+                st.write("**Original advertised amounts**")
+                for obs in list(p.observations.values())[:3]:
+                    st.text(f"{obs.employer or 'Employer unavailable'} · {obs.display}")
+            else:
+                st.caption(
+                    f"{len(p.disclosed_ids)} of {n} ads disclosed pay. No comparable amounts were available."
+                )
     elif section == "Compensation":
         st.subheader("Advertised pay")
         if p.currency_note:
@@ -224,7 +277,16 @@ def results(b: MarketBrief, postings: dict, analyses: dict):
         st.write(
             f"{len(p.disclosed_ids)} of {n} postings disclosed pay ({p.disclosure_rate:.1%}). {k} of {n} were comparable ({p.comparable_coverage:.1%})."
         )
+        salary_finding = next((i for i in b.insights if i.metric_id == "salary"), None)
+        if salary_finding:
+            st.caption(
+                f"{salary_finding.confidence} confidence · {k} contributing {'posting' if k == 1 else 'postings'}"
+            )
         if k >= DISPLAY_MINIMUM:
+            if not r.salary_band:
+                st.warning(
+                    "Preliminary distribution · Low confidence. Too few observations to recommend a band."
+                )
             st.caption(
                 f"Advertised midpoints · {p.currency} per {p.period} · Working hours {p.basis or 'unspecified'}"
             )
@@ -232,18 +294,25 @@ def results(b: MarketBrief, postings: dict, analyses: dict):
                 [
                     (label, p.display[x])
                     for label, x in [
+                        ("Average salary", "mean"),
                         ("25th percentile", "q25"),
                         ("Median", "median"),
                         ("75th percentile", "q75"),
                     ]
                 ]
             )
+            distribution(p)
+            st.write("**Middle 50%** · " + p.display["middle"].replace("$", r"\$"))
             if p.annualised_ids:
                 st.caption(f"{len(p.annualised_ids)} monthly figures multiplied by 12.")
         if k and k < DISPLAY_MINIMUM:
-            st.caption(f"Observed unit · {p.currency} per {p.period}")
+            st.text("Observed midpoint range · " + p.display["observed"])
+            st.caption("Too few comparable advertisements to establish a market benchmark.")
         if not k and p.currency:
             st.caption(f"Currency · {p.currency} · No comparable period")
+        st.caption(
+            "Each comparable advertisement contributes one midpoint. Monthly rates are multiplied by 12. We keep currencies, working hours and other pay periods separate."
+        )
         if p.unknown_prediction_ids:
             st.caption(
                 f"{len(p.unknown_prediction_ids)} provider amounts had unverified prediction status."
@@ -262,13 +331,18 @@ def results(b: MarketBrief, postings: dict, analyses: dict):
         if p.predicted_ids:
             st.caption(f"{len(p.predicted_ids)} predicted figures were excluded from disclosures.")
     elif section == "Skills":
-        st.subheader("Skills in job descriptions")
+        st.subheader("Historical requirements" if legacy else "Skills in job descriptions")
+        if legacy:
+            st.info(
+                "These archived counts include education and other requirements. The original extraction did not separate them."
+            )
         st.caption(
             f"{d} of {n} relevant postings included descriptions. Each posting counts once per skill."
         )
-        if r.skills:
+        if r.skills and not legacy:
             st.write("**Suggested skills** · " + escape(", ".join(r.skills)))
-        st.write(escape(r.skills_reason))
+        if r.skills_reason:
+            st.write(escape(r.skills_reason))
         st.caption("Other mentions are directional. Short snippets can omit requirements.")
         show = False
         if len(m.skills) > 10:
@@ -278,11 +352,26 @@ def results(b: MarketBrief, postings: dict, analyses: dict):
                 st.session_state[key] = not show
                 st.rerun()
         ranks(m.skills, d, len(m.skills) if show else 10)
-        if m.qualifications:
-            st.write("**Qualifications and experience**")
-            ranks(m.qualifications, d, len(m.qualifications))
+        for label, prefixes in [
+            ("Qualifications and experience", ("Education", "Experience")),
+            ("Licences and certifications", ("Licence", "Certification")),
+        ]:
+            subset = {
+                name: ids for name, ids in m.qualifications.items() if name.startswith(prefixes)
+            }
+            if subset:
+                st.write(f"**{label}**")
+                ranks(subset, d, len(subset))
+        st.caption(
+            "Open Evidence to inspect the supporting records."
+            if not saved
+            else "Only the original aggregate findings are available for this saved brief."
+        )
     elif section == "Employers":
         st.subheader("Hiring employers")
+        for insight in b.insights:
+            if insight.metric_id == "concentration":
+                st.write(escape(insight.finding) + f" · {insight.confidence} confidence")
         st.caption(
             f"Share of {n} relevant postings · {n - sum(map(len, m.employers.values()))} without a named employer"
         )
@@ -295,12 +384,21 @@ def results(b: MarketBrief, postings: dict, analyses: dict):
             f"{sum(log.retrieved for log in logs)} retrieved · {notes.unique} unique · {m.analysed} analysed · {notes.unique - m.analysed} unanalysed"
         )
         st.write(f"{n} relevant · {m.unknown} uncertain · {m.analysed - n - m.unknown} excluded")
+        if notes.model_analysed is not None:
+            st.caption(
+                f"{notes.model_analysed} reviewed by the model · {len(notes.deterministic_ids)} verified by rules only"
+            )
         st.write("**Posting age**")
         ranks(m.age_groups, n)
         st.write("**Original request**")
         st.text(notes.original)
         for e in notes.exchanges:
             st.text(" ".join(e.questions) + "\n" + e.answer)
+        if notes.plan:
+            st.write("**Search plan**")
+            st.text(
+                f"{', '.join(notes.plan.titles)} · Initial window {notes.plan.days} days · Target {notes.plan.target} relevant postings"
+            )
         st.write("**Search coverage**")
         for log in logs:
             q = log.query
@@ -356,6 +454,8 @@ def draft(original, exchanges):
 
 
 def reset(value=""):
+    st.session_state.pop("saved_case", None)
+    st.session_state.pop("intake_token", None)
     st.session_state.request_text = value
     st.query_params.clear()
 
@@ -384,23 +484,8 @@ def analysis_message(state):
 
 def screen(runner=None, fixture_label=None):
     st.set_page_config(page_title="TalentScout · Market research", layout="wide")
-    st.html("""<style>
-        [data-testid="stMainBlockContainer"] {max-width:1120px;padding-top:3rem;padding-bottom:3rem}
-        [data-testid="stForm"],[data-testid="stVerticalBlockBorderWrapper"] {background:#fff}
-        .scout-header {display:flex;gap:.5rem 1.3rem;align-items:baseline;flex-wrap:wrap;border-bottom:1px solid #ceded6;padding-bottom:.85rem}
-        .scout-header h1 {font-size:1.65rem;letter-spacing:-.04em;margin:0!important;padding:0!important;color:#125544}
-        .scout-header p {margin:0!important;color:#445f55}
-        [data-testid="stCaptionContainer"],[data-testid="stCaptionContainer"] p {color:#455d53!important;opacity:1!important}
-        .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr));gap:1rem;padding:1rem;background:white;border:1px solid #dbe4de;border-radius:8px;color:#496057}
-        .facts strong{display:block;font-size:1.35rem;color:#153f34;overflow-wrap:anywhere}
-        .ranks{background:white;padding:0 1rem;border:1px solid #dbe4de;border-radius:8px}
-        .rank{display:grid;grid-template-columns:minmax(0,2fr) 3fr auto;gap:1rem;align-items:center;overflow-wrap:anywhere;padding:.75rem 0;font-variant-numeric:tabular-nums}
-        .rank+.rank{border-top:1px solid #e4ebe7}
-        .track{background:#edf2ef;height:9px;border-radius:2px}
-        .track i{display:block;background:#227661;height:100%;border-radius:2px}
-        button:focus-visible{outline:3px solid #12634c;outline-offset:2px}
-        @media(max-width:640px){.rank{grid-template-columns:1fr auto;gap:.5rem}.track{grid-row:2;grid-column:1/-1}.facts{gap:.65rem;padding:.75rem}.facts strong{font-size:1.12rem}}
-        </style><header class="scout-header"><h1>TalentScout</h1><p>Talent market research for hiring teams</p></header>""")
+    header()
+    limit = None
     if fixture_label:
         st.caption(fixture_label)
     if runner is None:
@@ -409,6 +494,7 @@ def screen(runner=None, fixture_label=None):
         except FileNotFoundError:
             app_secrets = {}
         config = configuration(app_secrets)
+        limit = hosted_limit(app_secrets, config)
         missing = [k for k in REQUIRED if not config[k]]
         if not missing:
             try:
@@ -417,7 +503,7 @@ def screen(runner=None, fixture_label=None):
                 st.error(
                     "Research setup failed. Check the model name, worker count and local database permissions."
                 )
-                return
+                missing = ["setup"]
     else:
         missing = []
     # Combine a public locator with proof held by this browser. Never use a URL thread ID.
@@ -450,34 +536,48 @@ def screen(runner=None, fixture_label=None):
         st.rerun()
 
     if not state:
+        reports = saved_reports()
+        case = st.session_state.get("saved_case")
+        if case in reports:
+            preview, raw, doc = reports[case]
+            results(preview, {}, {}, saved=(raw, doc))
+            return
+        st.html(
+            """<div class="intro"><h2>Understand your hiring market</h2><p>Explore hiring demand, advertised salaries and the skills employers are looking for.</p></div>"""
+        )
+        capped = limit is not None and st.session_state.get("new_runs", 0) >= limit
+        form_token = st.session_state.setdefault("intake_token", secrets.token_hex(16))
         with st.form("intake"):
-            st.subheader("What role are you hiring for?")
             request = st.text_area(
                 "What role are you hiring for?",
-                placeholder="Senior Data Analyst in Bengaluru, full-time, hybrid",
+                placeholder="Senior Software Engineer in Bengaluru",
                 max_chars=2000,
-                height=106,
+                height=98,
                 key="request_text",
-                label_visibility="collapsed",
             )
-            st.checkbox("Review search plan before fetching", key="review")
-            submitted = st.form_submit_button(
-                "Research market", type="primary", disabled=bool(missing)
-            )
-        st.caption("Try an example, then edit the request")
-        with st.container(horizontal=True):
+            with st.container(horizontal=True, vertical_alignment="center"):
+                submitted = st.form_submit_button(
+                    "Research market",
+                    type="primary",
+                    icon=":material/search:",
+                    disabled=bool(missing) or capped,
+                )
+                st.checkbox("Review search plan before fetching", key="review")
+                st.form_submit_button("Clear input", on_click=reset, type="tertiary")
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            st.caption("Try a search")
             for example in [
                 "Data Analyst in Bengaluru",
-                "Registered Nurse in Toronto",
                 "Mechanical Engineer in Houston",
+                "Registered Nurse in Toronto",
                 "Engineer in Texas",
             ]:
                 st.button(example, on_click=reset, args=(example,))
         preferred = runner.preferences.read(owner) if runner else None
         if runner:
-            with st.expander("Currency preference" + (f" · {preferred}" if preferred else "")):
+            with st.expander("Search preferences" + (f" · {preferred}" if preferred else "")):
                 st.caption(
-                    "Optional for this browser until the server restarts. Only used in matching markets. A request always takes precedence."
+                    "Remember a currency for this browser in matching markets. An explicit request takes precedence. Clearing browser cookies can disconnect a saved preference."
                 )
                 codes = sorted(set(LOCAL_CURRENCY.values()))
                 choice = st.selectbox(
@@ -489,16 +589,19 @@ def screen(runner=None, fixture_label=None):
                 if preferred and st.button("Clear preference"):
                     runner.preferences.save(owner, None)
                     st.rerun()
-        if missing:
+        else:
+            with st.expander("Enable live research"):
+                st.write(
+                    "You can explore saved reports below. For a live search, configure Gemini and Adzuna access using the setup instructions in the README."
+                )
+        if capped:
             st.info(
-                "To enable live research, set "
-                + ", ".join(missing)
-                + " in the local .env file, then refresh."
+                "This session has reached its live research limit. Saved briefs remain available."
             )
-        elif submitted:
+        if submitted and not missing and not capped:
             if not request.strip():
                 st.warning("Enter a role and location to begin.")
-            else:
+            elif admit_run(st.session_state, form_token, limit):
                 locator = secrets.token_hex(16)
                 st.query_params["research"] = locator
                 execute(
@@ -508,12 +611,13 @@ def screen(runner=None, fixture_label=None):
                         "preferred_currency": preferred,
                     },
                 )
+        previews(reports)
         return
 
     if snapshot.interrupts:
         pause = snapshot.interrupts[0]
         data = pause.value
-        st.caption("Original request")
+        st.caption("Your hiring request")
         st.text(state["original"])
         for e in state["exchanges"]:
             st.text(" ".join(e["questions"]) + "\n" + e["answer"])
@@ -521,7 +625,7 @@ def screen(runner=None, fixture_label=None):
             q = data["query"]
             exhausted = runner.usage and runner.usage.counts()[0] >= runner.usage.policy.local_limit
             enough = data["relevant"] >= state["minimum"]
-            st.subheader("Confirm one Adzuna request")
+            st.subheader("Review the next search")
             st.text(f"{q['title']} · {q['location']} ({q['country'].upper()})")
             st.write(
                 f"Round {data['round']} · Page {data['page']} · Past {q['days']} days · Up to {data['size']} ads"
@@ -555,7 +659,7 @@ def screen(runner=None, fixture_label=None):
             return
         with st.form(pause.id):
             if data["kind"] == "clarification":
-                st.subheader("A couple of details will help narrow the search.")
+                st.subheader("Narrow your search")
                 for q in data["questions"]:
                     st.write(escape(q))
                 answer = st.text_area("Your clarification", max_chars=2000)

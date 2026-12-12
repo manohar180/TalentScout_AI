@@ -1,6 +1,7 @@
 """Validated inputs, structured model replies, and the evidence-backed export contract."""
 
 from datetime import datetime
+from statistics import mean
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -188,6 +189,11 @@ class CompensationMetrics(Model):
     midpoints: dict[str, float]
     disclosure_rate: float
     comparable_coverage: float
+    mean: float | None = None
+    minimum: float | None = None
+    maximum: float | None = None
+    count: int = 0
+    unavailable_reason: str | None = None
     q25: float | None
     median: float | None
     q75: float | None
@@ -196,9 +202,36 @@ class CompensationMetrics(Model):
     def presentation(self):
         if set(self.observations) - set(self.disclosed_ids):
             raise ValueError("Advertised pay must reference a disclosed posting")
+        values = self.midpoints.values()
+        stats = {
+            "count": len(values),
+            "mean": mean(values) if values else None,
+            "minimum": min(values, default=None),
+            "maximum": max(values, default=None),
+        }
+        for field, actual in stats.items():
+            if field in self.model_fields_set and getattr(self, field) != actual:
+                raise ValueError(f"Inconsistent salary {field}")
+            setattr(self, field, actual)
+        self.unavailable_reason = (
+            None
+            if values
+            else (
+                "No disclosed amounts share a verified currency and pay period."
+                if self.disclosed_ids
+                else "No advertised pay was verified."
+            )
+        )
         self.display = {}
+        if values:
+            if not self.currency or not self.period or any(v <= 0 for v in values):
+                raise ValueError("Invalid comparable pay")
+            self.display["observed"] = pay_label(
+                self.minimum, self.maximum, self.currency, self.period
+            )
         if len(self.midpoints) >= DISPLAY_MINIMUM:
-            for name in ("q25", "median", "q75"):
+            self.display["middle"] = pay_label(self.q25, self.q75, self.currency, self.period)
+            for name in ("q25", "median", "q75", "mean", "minimum", "maximum"):
                 value = getattr(self, name)
                 self.display[name] = pay_label(value, value, self.currency, self.period)
         if len(self.midpoints) >= BAND_MINIMUM:
@@ -247,6 +280,7 @@ class SearchLog(Model):
 
 
 class RunNotes(Model):
+    plan: SearchPlan | None = None
     model_analysed: int | None = None
     deterministic_ids: list[str] = Field(default_factory=list)
     original: str
@@ -315,6 +349,9 @@ class MarketBrief(Model):
         ):
             raise ValueError("Pay exclusions do not reconcile")
         groups_by_key = {
+            "concentration": [
+                pid for group in list(self.metrics.employers.values())[:3] for pid in group
+            ],
             "demand": list(self.metrics.relevant_ids),
             "salary": list(pay.midpoints),
             "recent": self.metrics.age_groups.get("Under 7 days", []),

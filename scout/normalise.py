@@ -160,6 +160,9 @@ def salary(raw, description, country):
         return values
     m, unit, before, after = candidates[0]
     values.update(disclosed=True, pay_excerpt=m.group().strip())
+    if re.search(r"\d(?:,|\s*[-–—])\s*$", before):
+        values["pay_issue"] = "Invalid range"
+        return values
 
     def reject(issue):
         return {**values, "pay_issue": issue}
@@ -207,18 +210,34 @@ def salary(raw, description, country):
         lakh and "k" in (left, right)
     ):
         return reject("Invalid range")
-    scale = 100000 if lakh else 1000 if "k" in (left, right) else 1
     a, b = (number(v.replace(",", "")) for v in (m["lo"], m["hi"] or m["lo"]))
-    if not a or not b or a > b or not math.isfinite(b * scale * 12):
+    if not a or not b or re.match(r"(?:[-–—]|\+|to\b|,\d|\.\d)", after, re.I):
+        return reject("Invalid range")
+
+    # A trailing suffix may qualify two small numbers. Never rescale a written-out amount.
+    def scale(suffix):
+        return 1000 if suffix == "k" else 100000 if suffix or unit == "lpa" else 1
+
+    if not m["hi"]:
+        right = left
+    elif right and not left and a < 1000 and b < 1000:
+        left = right
+    if unit == "lpa" and max(a, b) >= 1000:
+        return reject("Ambiguous salary scale")
+    if (left and a >= 1000) or (right and b >= 1000):
+        return reject("Ambiguous salary scale")
+    a *= scale(left)
+    b *= scale(right)
+    if a > b or not math.isfinite(b * 12):
         return reject("Invalid range")
     if not unit:
-        values.update(currency=code, pay_low=a * scale, pay_high=b * scale)
+        values.update(currency=code, pay_low=a, pay_high=b)
         return reject("Pay period unavailable")
     values.update(
         pay_issue=None,
         currency=code,
-        pay_low=a * scale,
-        pay_high=b * scale,
+        pay_low=a,
+        pay_high=b,
         period=PERIODS.get(unit, unit),
     )
     return values
