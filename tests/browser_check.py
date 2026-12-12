@@ -86,7 +86,9 @@ def main():
             research.click()
             if prompt == "Sparse request":
                 expect(
-                    page.get_by_text("Only 0 comparable advertised salaries.", exact=False).first
+                    page.get_by_text(
+                        "The sample contains 0 comparable pay observations.", exact=False
+                    ).first
                 ).to_be_visible()
             else:
                 expect(page.get_by_role("heading", name="Provider unavailable")).to_be_visible()

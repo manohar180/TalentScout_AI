@@ -110,7 +110,9 @@ def make_brief(state, brain):
     except Exception:
         order = ["demand", "salary", "skill.0", "employer.0", "recent"]
         warnings.append("The model could not order findings. The standard evidence order was used.")
-    insights = [candidates[k] for k in dict.fromkeys(order) if k in candidates]
+    # Keep the model's lead finding and reserve space for each market dimension.
+    priorities = [order[0], "recent", "salary", "skill.0", *order]
+    insights = [candidates[k] for k in dict.fromkeys(priorities) if k in candidates][:5]
     approved = {t.casefold() for t in state["plan"]["titles"]}
     title = next((t for t in m.titles if t.casefold() in approved), request["role"])
     rec = Recommendation(
@@ -120,7 +122,7 @@ def make_brief(state, brain):
         salary_reason=(
             f"Middle half of {k} comparable advertised midpoints in {pay.currency} per {pay.period}."
             if k >= 5
-            else f"Only {k} comparable advertised salaries. Five are required to suggest a band."
+            else f"The sample contains {k} comparable pay observations. Five are required to suggest a band."
         ),
     )
     assumptions = [
@@ -152,8 +154,7 @@ def make_brief(state, brain):
         summary=(
             f"The Adzuna sample contained {n} relevant advertisements for {request['role']} in "
             f"{request['location']}, spanning {len(m.employers)} named employers. "
-            f"{len(pay.disclosed_ids)} of those advertisements disclosed pay, and {k} contributed "
-            "to the comparable salary distribution."
+            f"Of those ads, {len(pay.disclosed_ids)} disclosed pay and {k} supplied comparable figures."
         ),
         insights=insights,
         recommendation=rec,
@@ -207,7 +208,10 @@ def markdown(b: MarketBrief) -> str:
             )
             or "No verified mentions.",
             "## Hiring employers",
-            "\n".join(f"- {escape(k)} · {len(v)} ads" for k, v in list(m.employers.items())[:10])
+            "\n".join(
+                f"- {escape(k)} · {len(v)} {'ad' if len(v) == 1 else 'ads'}"
+                for k, v in list(m.employers.items())[:10]
+            )
             or "No named employers.",
             "## Posting ages",
             ", ".join(f"{k} · {len(v)}" for k, v in m.age_groups.items()),
@@ -227,7 +231,8 @@ def markdown(b: MarketBrief) -> str:
         lines.append(
             f"Round {log.round}, page {log.page} · {escape(log.query.title)} · {escape(log.query.location)} · "
             f"{log.query.days} days · provider matches {log.matches if log.matches is not None else 'unavailable'} · "
-            f"{log.retrieved} retrieved / {log.valid} valid / {log.added} new. {log.error or ''}"
+            f"{log.retrieved} retrieved / {log.valid} valid / {log.added} new."
+            + (f" {log.error}" if log.error else "")
         )
     lines.extend(
         [

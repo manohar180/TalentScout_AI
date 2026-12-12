@@ -166,13 +166,18 @@ def test_confidence(count, quality, expected):
 
 def test_dominant_employer_and_pay_coverage_are_visible():
     rows = [
-        row(i, company={"display_name": "Single employer"}, description="Salary: USD 25/hour.")
+        row(
+            i,
+            company={"display_name": "Single employer"},
+            description="CPR required. Salary: USD 25/hour.",
+        )
         for i in range(55)
     ]
     runner, brain, _ = fixture_runner(rows, target=55, page_size=50)
     brain.select = lambda candidates: ["salary"]
     brief = begin(runner).values["brief"]
     assert brief["insights"][0]["confidence"] == "Medium"
+    assert {"salary", "recent", "skill.0"} <= {i["metric_id"] for i in brief["insights"]}
     assert any("over half" in w for w in brief["notes"]["warnings"])
     brief["metrics"]["compensation"]["comparable_coverage"] = 0.2
     with pytest.raises(ValidationError, match="Inconsistent pay coverage"):
