@@ -1,0 +1,165 @@
+"""Validated inputs, structured model replies, and the evidence-backed export contract."""
+from typing import Annotated, Literal
+from datetime import datetime
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+Confidence = Literal["High", "Medium", "Low"]
+Period = Literal["year", "month", "week", "day", "hour"]
+Status = Literal["running", "needs_input", "unsupported_country", "cancelled", "no_results",
+                 "provider_unavailable", "analysis_failed", "completed", "completed_with_limitations"]
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+class HiringRequest(Model):
+    role: Text | None
+    location: Text | None
+    country: str | None
+    constraints: list[Text] = Field(default_factory=list, max_length=12)
+    currency: str | None = None
+    assumptions: list[Text] = Field(default_factory=list, max_length=6)
+    questions: list[Text] = Field(default_factory=list, max_length=3)
+
+class Exchange(Model):
+    questions: list[str]
+    answer: str
+
+class Titles(Model):
+    equivalents: list[Text] = Field(max_length=4)
+
+class SearchPlan(Model):
+    titles: list[Text] = Field(min_length=1, max_length=5)
+    target: int = Field(ge=1, le=300)
+    days: int = Field(ge=1, le=60)
+
+class SearchQuery(Model):
+    title: Text
+    location: Text
+    country: Annotated[str, StringConstraints(pattern="^[a-z]{2}$")]
+    days: int = Field(ge=1, le=60)
+
+class JobPosting(Model):
+    id: str
+    title: str
+    employer: str = ""
+    location: str = ""
+    description: str = ""
+    created: datetime | None = None
+    url: str = ""
+    contract: str = ""
+    basis: str = ""
+    predicted: bool | None = None
+    disclosed: bool = False
+    pay_low: float | None = None
+    pay_high: float | None = None
+    currency: str | None = None
+    period: Period | None = None
+
+class SkillEvidence(Model):
+    term: Text
+    excerpt: Annotated[str, StringConstraints(min_length=1, max_length=240)]
+    kind: Literal["skill", "qualification", "licence", "certification"]
+
+class PostingAnalysis(Model):
+    id: str
+    relevance: Literal["relevant", "irrelevant", "unknown"]
+    reason: Text
+    skills: list[SkillEvidence] = Field(max_length=12)
+
+class Batch(Model):
+    results: list[PostingAnalysis]
+
+class Selection(Model):
+    metric_ids: list[str] = Field(min_length=1, max_length=5)
+
+class Insight(Model):
+    metric_id: str
+    finding: str
+    confidence: Confidence
+    ids: list[str]
+    denominator: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def check_counts(self):
+        if len(set(self.ids)) != len(self.ids) or len(self.ids) > self.denominator:
+            raise ValueError("Invalid supporting count")
+        return self
+
+class CompensationMetrics(Model):
+    currency: str | None
+    period: Period | None
+    disclosed_ids: list[str]
+    midpoints: dict[str, float]
+    disclosure_rate: float
+    comparable_coverage: float
+    q25: float | None
+    median: float | None
+    q75: float | None
+
+class MarketMetrics(Model):
+    relevant_ids: list[str]
+    analysed: int
+    unknown: int
+    age_groups: dict[str, list[str]]
+    employers: dict[str, list[str]]
+    description_ids: list[str]
+    skills: dict[str, list[str]]
+    titles: dict[str, list[str]]
+    compensation: CompensationMetrics
+
+class Recommendation(Model):
+    title: str
+    salary_band: tuple[float, float] | None
+    salary_reason: str
+    skills: list[str]
+
+class HiringOutlook(Model):
+    category: Literal["Favourable", "Competitive", "Hard to fill"]
+    reason: str
+    confidence: Confidence
+
+class SearchLog(Model):
+    query: SearchQuery
+    round: int
+    page: int
+    matches: int | None
+    retrieved: int
+    valid: int
+    added: int
+    error: str | None = None
+
+class RunNotes(Model):
+    original: str
+    exchanges: list[Exchange]
+    assumptions: list[str]
+    searches: list[SearchLog]
+    warnings: list[str]
+    unique: int
+    analysed: int
+
+class MarketBrief(Model):
+    role: str
+    location: str
+    as_of: datetime
+    summary: str
+    insights: list[Insight]
+    recommendation: Recommendation
+    outlook: HiringOutlook
+    metrics: MarketMetrics
+    notes: RunNotes
+    source: str = "The Adzuna API"
+    source_url: str = "https://www.adzuna.co.uk/"
+
+    @model_validator(mode="after")
+    def verify(self):
+        ids = set(self.metrics.relevant_ids)
+        pay = self.metrics.compensation
+        if any(set(i.ids) - ids for i in self.insights) or set(pay.midpoints) - ids:
+            raise ValueError("Unknown evidence ID")
+        expected = (pay.q25, pay.q75) if len(pay.midpoints) >= 5 else None
+        if self.recommendation.salary_band != expected:
+            raise ValueError("Salary recommendation does not match observations")
+        if not len(ids) <= self.notes.analysed == self.metrics.analysed <= self.notes.unique:
+            raise ValueError("Inconsistent run counts")
+        return self

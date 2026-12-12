@@ -1,0 +1,223 @@
+"""One bounded StateGraph. Checkpoints contain only plain JSON-compatible values."""
+from datetime import datetime, timezone
+from typing import TypedDict
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
+from pydantic import ValidationError
+
+from .analytics import aggregate, folded
+from .config import COUNTRIES, Limits
+from .model import extract
+from .normalise import identities, normalise
+from .provider import ProviderError, jobs_tool
+from .report import make_brief
+from .schema import SearchPlan, SearchQuery, SearchLog, Status
+
+class State(TypedDict, total=False):
+    original: str
+    as_of: str
+    review: bool
+    exchanges: list[dict]
+    request: dict
+    plan: dict
+    minimum: int
+    round: int
+    query: dict
+    page: int
+    size: int
+    logs: list[dict]
+    keys: list[str]
+    postings: dict[str,dict]
+    new_ids: list[str]
+    analyses: dict[str,dict]
+    warnings: list[str]
+    more: bool
+    stopped: bool
+    metrics: dict
+    brief: dict
+    status: Status
+
+def start_state(original: str, review=False, as_of=None) -> State:
+    return State(original=original,review=review,as_of=as_of or datetime.now(timezone.utc).isoformat(),
+        exchanges=[],round=1,logs=[],keys=[],postings={},analyses={},warnings=[],status="running",stopped=False)
+
+def thread(thread_id):
+    return {"configurable":{"thread_id":thread_id},"recursion_limit":100}
+
+def fail(s, status, reason):
+    return {"status":status,"warnings":[*s["warnings"],reason]}
+
+def options(s, limits):
+    req,plan = s["request"],s["plan"]
+    seen = {(folded(log["query"]["title"]),log["query"]["days"]) for log in s["logs"]}
+    days = plan["days"]
+    titles = plan["titles"]
+    if s["round"]>=3 or all((folded(t),days) in seen for t in titles):
+        days = limits.extended_days
+    return [SearchQuery(title=t,country=req["country"],location=req["location"],days=days)
+            for t in titles if (folded(t),days) not in seen]
+
+def build_graph(brain, provider, checkpointer, limits=None):
+    limits = limits or Limits()
+
+    def understand(s):
+        if not 0<len(s["original"].strip())<=2000:
+            return fail(s,"needs_input","Enter a hiring request between 1 and 2,000 characters.")
+        try:
+            req = brain.intake(s["original"],s["exchanges"])
+        except Exception:
+            return fail(s,"analysis_failed","The hiring request could not be interpreted by the model.")
+        if not req.questions:
+            if not req.role:
+                req.questions.append("Which occupation and discipline are you hiring for?")
+            if not req.location or not req.country:
+                req.questions.append("Which city or region and country should the search cover?")
+        updates = {"request":req.model_dump()}
+        if req.questions and len(s["exchanges"])>=2:
+            updates.update(fail(s,"needs_input","The hiring scope is still unclear. Start again with one role and location."))
+        elif not req.questions and req.country not in COUNTRIES:
+            updates.update(fail(s,"unsupported_country","The selected country is outside this provider's coverage."))
+        return updates
+
+    def clarify(s):
+        reply = interrupt({"kind":"clarification","questions":s["request"]["questions"]})
+        if isinstance(reply,dict) and reply.get("action")=="cancel":
+            return {"status":"cancelled"}
+        answer = reply.get("answer","") if isinstance(reply,dict) else ""
+        if not isinstance(answer,str) or not 0<len(answer.strip())<=2000:
+            return fail(s,"needs_input","A clarification answer must contain 1–2,000 characters.")
+        return {"exchanges":[*s["exchanges"],{"questions":s["request"]["questions"],"answer":answer.strip()}]}
+
+    def plan(s):
+        warnings = list(s["warnings"])
+        try:
+            equivalents = brain.titles(s["request"]).equivalents
+        except Exception:
+            equivalents = []
+            warnings.append("Title planning was unavailable. The requested title was retained.")
+        titles = {folded(s["request"]["role"]):s["request"]["role"]}
+        for title in equivalents:
+            titles.setdefault(folded(title),title)
+        p = SearchPlan(titles=list(titles.values()),target=limits.target,days=limits.days)
+        return {"plan":p.model_dump(),"minimum":limits.sufficient,"warnings":warnings}
+
+    def approve(s):
+        reply = interrupt({"kind":"plan","request":s["request"],"plan":s["plan"]})
+        if isinstance(reply,dict) and reply.get("action")=="cancel":
+            return {"status":"cancelled"}
+        try:
+            if reply.get("action")!="approve":
+                raise ValueError
+            p = SearchPlan.model_validate({**s["plan"],**reply.get("edits",{})})
+            if not set(p.titles)<=set(s["plan"]["titles"]) or p.days!=s["plan"]["days"]:
+                raise ValueError
+        except (ValueError,TypeError,AttributeError,ValidationError):
+            return fail(s,"needs_input","Plan edits must use the offered titles and a target from 1 to 300.")
+        return {"plan":p.model_dump()}
+
+    def choose(s):
+        candidates = options(s,limits)
+        size = min(limits.page_size,limits.records-sum(x["retrieved"] for x in s["logs"]))
+        tool = jobs_tool(provider.page,1,size)
+        data = {"hiring_request":s["request"],"plan":s["plan"],"round":s["round"],
+                "allowed":[q.model_dump() for q in candidates],"previous_pages":s["logs"],
+                "relevant_so_far":sum(a["relevance"]=="relevant" for a in s["analyses"].values())}
+        for _ in range(2):
+            try:
+                query = brain.choose(tool,data)
+                if query not in candidates:
+                    raise ValueError
+                return {"query":query.model_dump(),"page":1,"size":size}
+            except Exception:
+                data["feedback"] = "Return one unused query exactly as offered in allowed."
+        message = "The model did not produce an authorized tool call after one repair."
+        return {**fail(s,"running" if s["analyses"] else "analysis_failed",message),"stopped":True}
+
+    def fetch(s):
+        q = SearchQuery.model_validate(s["query"])
+        page = s["page"]
+        log = SearchLog(query=q,round=s["round"],page=page,matches=None,retrieved=0,valid=0,added=0)
+        try:
+            response = jobs_tool(provider.page,page,s["size"]).invoke(s["query"])
+        except ProviderError as exc:
+            log.error = str(exc)
+            return {"logs":[*s["logs"],log.model_dump()],"stopped":True,"new_ids":[],"more":False,
+                    **fail(s,"running" if s["analyses"] else "provider_unavailable",str(exc))}
+        log.matches = response["count"]
+        log.retrieved = len(response["results"])
+        keys,postings,new_ids = set(s["keys"]),dict(s["postings"]),[]
+        for row in response["results"]:
+            p = normalise(row,q.country)
+            if p is None:
+                continue
+            log.valid += 1
+            fingerprints = identities(p)
+            duplicate = bool(keys & fingerprints)
+            keys.update(fingerprints)
+            if not duplicate:
+                postings[p.id] = p.model_dump(mode="json")
+                new_ids.append(p.id)
+        log.added = len(new_ids)
+        warnings = list(s["warnings"])
+        if log.valid<log.retrieved:
+            warnings.append("Some provider records lacked a usable title or stable identifier.")
+        return {"logs":[*s["logs"],log.model_dump()],"keys":sorted(keys),"postings":postings,
+                "new_ids":new_ids,"warnings":list(dict.fromkeys(warnings)),"page":page+1,
+                "more":log.retrieved==s["size"] and page*s["size"]<log.matches and bool(new_ids)}
+
+    def analyse(s):
+        fields = ("id","title","location","description","basis","contract","created")
+        rows = [{k:s["postings"][i][k] for k in fields} for i in s["new_ids"]]
+        outputs,issues = extract(brain,s["request"],rows)
+        return {"analyses":{**s["analyses"],**outputs},"warnings":list(dict.fromkeys(s["warnings"]+issues))}
+
+    def after_analysis(s):
+        relevant = sum(a["relevance"]=="relevant" for a in s["analyses"].values())
+        remaining = limits.records-sum(x["retrieved"] for x in s["logs"])
+        if (s["stopped"] or relevant>=s["plan"]["target"] or len(s["logs"])>=limits.pages or remaining<=0
+                or (s["postings"] and not s["analyses"])):
+            return "aggregate"
+        if s["more"] and remaining>=s["size"]:
+            return "fetch"
+        if (relevant<min(limits.sufficient,s["plan"]["target"]) and s["round"]<limits.rounds
+                and options({**s,"round":s["round"]+1},limits)):
+            return "broaden"
+        return "aggregate"
+
+    def measure(s):
+        m = aggregate(s["postings"],s["analyses"],s["as_of"],s["request"].get("currency"))
+        if not m.relevant_ids:
+            if s["postings"] and (len(s["postings"])>m.analysed or m.unknown):
+                return fail(s,"analysis_failed","No confirmed matches and some postings could not be classified.")
+            if s["stopped"]:
+                status = "provider_unavailable" if s["logs"] and s["logs"][-1]["error"] else "analysis_failed"
+                return fail(s,status,"The search stopped before a relevant sample could be verified.")
+            if any(x["retrieved"] for x in s["logs"]) and not s["postings"]:
+                return fail(s,"provider_unavailable","All retrieved rows were malformed.")
+            return fail(s,"no_results","The completed searches yielded no confirmed relevant postings.")
+        return {"metrics":m.model_dump()}
+
+    def report(s):
+        brief = make_brief(s,brain)
+        return {"brief":brief.model_dump(mode="json"),"status":"completed_with_limitations" if brief.notes.warnings else "completed"}
+
+    graph = StateGraph(State)
+    nodes = {"understand":understand,"clarify":clarify,"plan":plan,"approve":approve,"choose":choose,
+             "fetch":fetch,"analyse":analyse,"broaden":lambda s:{"round":s["round"]+1},
+             "aggregate":measure,"report":report}
+    for name,node in nodes.items():
+        graph.add_node(name,node)
+    graph.add_edge(START,"understand")
+    graph.add_conditional_edges("understand",lambda s: END if s["status"]!="running" else
+        "clarify" if s["request"]["questions"] else "plan",["clarify","plan",END])
+    graph.add_conditional_edges("clarify",lambda s:"understand" if s["status"]=="running" else END,["understand",END])
+    graph.add_conditional_edges("plan",lambda s:"approve" if s["review"] else "choose",["approve","choose"])
+    graph.add_conditional_edges("approve",lambda s:"choose" if s["status"]=="running" else END,["choose",END])
+    graph.add_conditional_edges("choose",lambda s:END if s["status"]!="running" else
+                                "aggregate" if s["stopped"] else "fetch",["fetch","aggregate",END])
+    graph.add_conditional_edges("fetch",lambda s:END if s["status"]!="running" else "analyse",["analyse",END])
+    graph.add_conditional_edges("analyse",after_analysis,["broaden","fetch","aggregate"])
+    graph.add_edge("broaden","choose")
+    graph.add_conditional_edges("aggregate",lambda s:"report" if s["status"]=="running" else END,["report",END])
+    graph.add_edge("report",END)
+    return graph.compile(checkpointer=checkpointer)
