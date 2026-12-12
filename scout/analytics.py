@@ -2,11 +2,16 @@
 
 import re
 from collections import defaultdict
-from collections.abc import Collection
 from datetime import datetime, timedelta
-from math import ceil, floor
 
-from .schema import CompensationMetrics, JobPosting, MarketMetrics, PostingAnalysis, SkillEvidence
+from .schema import (
+    CompensationMetrics,
+    JobPosting,
+    MarketMetrics,
+    PostingAnalysis,
+    SkillEvidence,
+    quartiles,
+)
 
 ALIASES = {
     **{
@@ -40,6 +45,37 @@ ALIASES = {
 }
 
 
+KNOWN = """SQL|PostgreSQL|MySQL|Python|R|Go|Microsoft Excel|Power BI|Tableau|Looker|Microsoft Power Query|DAX|Java|JavaScript|TypeScript|React Native|React|Node.js|C++|C#|C|AWS|Azure|GCP|Docker|Kubernetes|Git|Apache Spark|PySpark|Apache Airflow|dbt|AutoCAD|SolidWorks|CATIA|GD&T|HVAC|MATLAB|CAD|Finite Element Analysis|Revit|ANSYS|CPR|Patient assessment|Financial reporting|Account reconciliation|Salesforce|Inventory management|Route planning""".split(
+    "|"
+)
+ALIASES.update({k.casefold(): k for k in KNOWN})
+ALIASES.update(
+    {
+        "geometric dimensioning & tolerance": "GD&T",
+        "geometric dimensioning and tolerancing": "GD&T",
+        "geometric dimensioning & tolerancing": "GD&T",
+        "excel": "Microsoft Excel",
+        "fea": "Finite Element Analysis",
+        "power query": "Microsoft Power Query",
+        "spark": "Apache Spark",
+        "golang": "Go",
+        "r programming": "R",
+        "data analytics": "Data Analysis",
+        "data analysis": "Data Analysis",
+    }
+)
+LEXICON = re.compile(
+    r"(?<![\w+#])(?:"
+    + "|".join(
+        re.escape(k).replace(r"\ ", r"\s+")
+        for k in sorted(ALIASES, key=len, reverse=True)
+        if "cdl" not in k
+    )
+    + r")(?![\w+#])",
+    re.I,
+)
+
+
 def folded(text: str) -> str:
     return " ".join(text.casefold().split())
 
@@ -47,11 +83,32 @@ def folded(text: str) -> str:
 def verify_match(a: PostingAnalysis, role: str, row: dict) -> PostingAnalysis:
     if a.relevance != "relevant":
         return a.model_copy(update={"match": None, "evidence": []})
-    if a.match != "equivalent" and re.search(
-        rf"(?<![\w+#]){re.escape(folded(role))}(?![\w+#])", folded(row["title"])
+    direct_pattern = "[ -]+".join(map(re.escape, folded(role).split()))
+    if re.search(rf"(?<![\w+#]){direct_pattern}(?![\w+#])", folded(row["title"])) and not re.search(
+        rf"{direct_pattern}[ -]+(recruiter|assistant|trainer|instructor|salesperson)\b",
+        folded(row["title"]),
     ):
         return a.model_copy(update={"match": "direct", "evidence": []})
-    quotes = [folded(q) for q in a.evidence]
+    quotes = [
+        folded(q)
+        for q in a.evidence
+        if not re.search(
+            r"\b(?:support|assist|work with|partner with|collaborate with)\s+(?:the )?"
+            + re.escape(folded(role)),
+            folded(q),
+        )
+    ]
+    title_tokens = set(re.findall(r"\w+", folded(row["title"])))
+    role_tokens = set(re.findall(r"\w+", folded(role)))
+    close_title = len(title_tokens & role_tokens) >= 2 and role_tokens <= title_tokens
+    if (
+        a.match == "equivalent"
+        and close_title
+        and len(quotes) == 1
+        and len(quotes[0].split()) >= 4
+        and quotes[0] in folded(row["description"])
+    ):
+        return a
     if (
         a.match == "equivalent"
         and len(quotes) == 2
@@ -64,7 +121,7 @@ def verify_match(a: PostingAnalysis, role: str, row: dict) -> PostingAnalysis:
             "match": None,
             "evidence": [],
             "relevance": "unknown",
-            "reason": "The title differs and the snippet does not verify two distinct matching duties.",
+            "reason": "The title differs and the snippet does not verify the required matching duties.",
         }
     )
 
@@ -72,7 +129,8 @@ def verify_match(a: PostingAnalysis, role: str, row: dict) -> PostingAnalysis:
 def kind_of(item: SkillEvidence):
     t = folded(item.term)
     if re.search(
-        r"\b(degree|diploma|bachelor|master['’]?s|ph\.?d|b\.?sc|m\.?sc|graduate|high school)\b", t
+        r"\b((?:b\.?s|m\.?s|ba|ma|mba|btech|mtech)\b(?= (?:in|or|degree)|$)|degree|diploma|bachelor|master['’]?s|ph\.?d|b\.?sc|m\.?sc|graduate|high school)\b",
+        t,
     ):
         return "qualification"
     if re.search(r"\b(licen[cs]e|cdl)\b", t):
@@ -127,30 +185,84 @@ def scoped_analyses(state: dict) -> tuple[dict, list[str]]:
     return results, sorted(warnings)
 
 
+def positive(desc, m):
+    word = m.group()
+    key = folded(word)
+    before = desc[max(0, m.start() - 85) : m.start()].casefold()
+    after = desc[m.end() : m.end() + 65].casefold()
+    if re.search(
+        r"\b(no|without|not|never|our clients include|we partner with|about us|our company sells)\b[^.;:]{0,48}$",
+        before,
+    ) or re.match(
+        r"\s+(?:experience\s+)?(?:is\s+)?(?:not required|unnecessary|is optional only)", after
+    ):
+        return False
+    if re.match(r"\s+(?:certification|certificate|licen[cs]e)\b", after):
+        return False
+    if key in {"data analysis", "data analytics"} and re.search(
+        r"\b(clinical|financial|spatial|geospatial|healthcare|marketing|sales|experimental)\s+$",
+        before,
+    ):
+        return False
+    if key in {"c", "r", "go", "spark", "excel", "react", "git"}:
+        if key == "react" and re.match(r"\s+native\b", after):
+            return False
+        if key in {"go", "r", "c"} and word not in {"Go", "R", "C"}:
+            return False
+        if key in {"go", "r", "c", "spark"} and not re.search(
+            r"\b(programming|coding|python|sql|languages?|developer|software|statistics|pyspark|tools?|skills?|golang|embedded|scala)\b|c\+\+|c#",
+            before + " " + after,
+        ):
+            return False
+        if key in {"excel", "react", "go", "spark"} and re.match(
+            r"\s+(?:in|at|to|quickly|beyond|the|above|with|on|a|for|change|innovation)\b", after
+        ):
+            return False
+    return True
+
+
 def verified_skills(skills: list[SkillEvidence], description: str) -> list[SkillEvidence]:
-    desc = folded(description)
     accepted = []
     for item in skills:
-        excerpt, term = folded(item.excerpt), folded(item.term)
-        # Boundaries include language punctuation so C, C++ and C# stay distinct.
-        match = rf"(?<![\w+#]){re.escape(term)}(?![\w+#])"
-        if term == "react":
-            match += r"(?!\s+native\b)"
-        if excerpt in desc and re.search(match, excerpt) and re.search(match, desc):
-            accepted.append(item.model_copy(update={"kind": kind_of(item)}))
+        term = item.term.strip(" ,;:").rstrip(".")
+        if not term or folded(item.excerpt).strip(" ,;:.") not in folded(description):
+            continue
+        pattern = r"(?<![\w+#])" + r"\s+".join(map(re.escape, term.split())) + r"(?![\w+#])"
+        if not re.search(pattern, item.excerpt, re.I):
+            continue
+        kind = kind_of(item)
+        for m in re.finditer(pattern, description, re.I):
+            if kind in {
+                "qualification",
+                "licence",
+                "experience",
+                "certification",
+                "responsibility",
+            } or positive(description, m):
+                accepted.append(
+                    SkillEvidence(
+                        term=m.group(),
+                        kind=kind,
+                        excerpt=description[max(0, m.start() - 35) : m.end() + 35],
+                    )
+                )
+                break
     return accepted
+
+
+def mentions(a, p):
+    yield from verified_skills(a.skills, p.description)
+    for m in LEXICON.finditer(p.description):
+        if positive(p.description, m):
+            yield SkillEvidence(
+                term=m.group(),
+                kind="skill",
+                excerpt=p.description[max(0, m.start() - 35) : m.end() + 35],
+            )
 
 
 def ranked(groups):
     return dict(sorted(groups.items(), key=lambda pair: (-len(pair[1]), pair[0].casefold())))
-
-
-def quantile(values: Collection[float], q: float) -> float | None:
-    if not values:
-        return None
-    x = sorted(values)
-    h = (len(x) - 1) * q
-    return x[floor(h)] + (h - floor(h)) * (x[ceil(h)] - x[floor(h)])
 
 
 def compensation(postings: list[JobPosting], currency: str | None) -> CompensationMetrics:
@@ -200,29 +312,33 @@ def compensation(postings: list[JobPosting], currency: str | None) -> Compensati
             )
             excluded[reason].extend(group)
     n = len(postings)
+    codes = {p.currency for p in postings if p.disclosed and p.currency}
     return CompensationMetrics(
-        currency=unit[0],
+        currency=unit[0] or (next(iter(codes)) if len(codes) == 1 else None),
         period=unit[1],
         disclosed_ids=disclosed,
         midpoints=points,
-        exclusions=dict(excluded),
+        exclusions={reason: sorted(ids) for reason, ids in excluded.items()},
         predicted_ids=predicted,
         basis=unit[2],
         annualised_ids=[pid for pid in converted if pid in points],
         disclosure_rate=len(disclosed) / n if n else 0,
         comparable_coverage=len(points) / n if n else 0,
-        q25=quantile(points.values(), 0.25),
-        median=quantile(points.values(), 0.5),
-        q75=quantile(points.values(), 0.75),
+        **dict(zip(("q25", "median", "q75"), quartiles(points.values()), strict=True)),
+        pay_evidence={p.id: p.pay_excerpt for p in postings if p.disclosed and p.pay_excerpt},
+        unknown_prediction_ids=[
+            p.id for p in postings if p.pay_issue == "Unknown prediction status" and not p.disclosed
+        ],
     )
 
 
 def aggregate(
-    postings: dict, analyses: dict, as_of: str, currency: str | None = None
+    postings: dict, analyses: dict, as_of: str, currency: str | None = None, role: str = ""
 ) -> MarketMetrics:
     when = datetime.fromisoformat(as_of)
     employers, titles, skills = defaultdict(list), defaultdict(list), defaultdict(list)
     qualifications = defaultdict(list)
+    evidence = defaultdict(dict)
     labels = {}
     ages = {k: [] for k in ("Under 7 days", "7–29 days", "30+ days", "Unknown or future")}
     relevant, descriptions = [], []
@@ -255,7 +371,7 @@ def aggregate(
             descriptions.append(pid)
             names = set()
             extras = set()
-            for item in verified_skills(a.skills, p.description):
+            for item in mentions(a, p):
                 name = ALIASES.get(folded(item.term), item.term)
                 if item.kind == "responsibility":
                     continue
@@ -268,7 +384,18 @@ def aggregate(
                     }[item.kind]
                     extras.add(labels.setdefault((label, folded(name)), f"{label} · {name}"))
                     continue
-                names.add(labels.setdefault(("skill", folded(name)), name))
+                if folded(name) in {
+                    folded(p.title),
+                    folded(role),
+                    folded(role) + "ing",
+                    folded(p.title) + "ing",
+                } or re.search(
+                    r"\b(?:engineer|analyst|developer|manager|driver|nurse)$", folded(name)
+                ):
+                    continue
+                label = labels.setdefault(("skill", folded(name)), name)
+                names.add(label)
+                evidence[label].setdefault(pid, item.excerpt)
             for name in sorted(extras):
                 qualifications[name].append(pid)
             for name in sorted(names):
@@ -281,6 +408,7 @@ def aggregate(
         employers=ranked(employers),
         titles=ranked(titles),
         skills=ranked(skills),
+        skill_evidence=dict(evidence),
         qualifications=ranked(qualifications),
         description_ids=descriptions,
         compensation=compensation(relevant, currency),

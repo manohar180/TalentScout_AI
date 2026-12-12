@@ -5,6 +5,23 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+BAND_MINIMUM = 5
+DISPLAY_MINIMUM = 3
+
+
+def quartiles(values):
+    ordered = sorted(values)
+    if not ordered:
+        return None, None, None
+
+    def at(fraction):
+        h = (len(ordered) - 1) * fraction
+        i = int(h)
+        return ordered[i] + (h - i) * (ordered[min(i + 1, len(ordered) - 1)] - ordered[i])
+
+    return at(0.25), at(0.5), at(0.75)
+
+
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Confidence = Literal["High", "Medium", "Low"]
 Period = Literal["year", "month", "week", "day", "hour"]
@@ -71,6 +88,7 @@ class JobPosting(Model):
     url: str = ""
     contract: str = ""
     basis: str = ""
+    pay_excerpt: str = ""
     pay_issue: str | None = None
     predicted: bool | None = None
     disclosed: bool = False
@@ -115,6 +133,7 @@ class Selection(Model):
 
 
 class Insight(Model):
+    limitation: str = ""
     metric_id: str
     finding: str
     confidence: Confidence
@@ -138,6 +157,8 @@ class CompensationMetrics(Model):
     period: Period | None
     disclosed_ids: list[str]
     exclusions: dict[str, list[str]] = Field(default_factory=dict)
+    pay_evidence: dict[str, str] = Field(default_factory=dict)
+    unknown_prediction_ids: list[str] = Field(default_factory=list)
     predicted_ids: list[str] = Field(default_factory=list)
     basis: str = ""
     annualised_ids: list[str] = Field(default_factory=list)
@@ -156,6 +177,7 @@ class MarketMetrics(Model):
     age_groups: dict[str, list[str]]
     employers: dict[str, list[str]]
     description_ids: list[str]
+    skill_evidence: dict[str, dict[str, str]] = Field(default_factory=dict)
     skills: dict[str, list[str]]
     qualifications: dict[str, list[str]] = Field(default_factory=dict)
     titles: dict[str, list[str]]
@@ -164,6 +186,7 @@ class MarketMetrics(Model):
 
 class Recommendation(Model):
     title: str
+    title_reason: str = ""
     salary_band: tuple[float, float] | None
     salary_reason: str
     skills: list[str]
@@ -220,6 +243,7 @@ class MarketBrief(Model):
             *self.metrics.skills.values(),
             *self.metrics.qualifications.values(),
             pay.predicted_ids,
+            pay.unknown_prediction_ids,
             *self.metrics.titles.values(),
             self.metrics.description_ids,
             pay.disclosed_ids,
@@ -246,7 +270,23 @@ class MarketBrief(Model):
             or set(pay.annualised_ids) - set(pay.midpoints)
         ):
             raise ValueError("Pay exclusions do not reconcile")
+        groups_by_key = {
+            "demand": list(self.metrics.relevant_ids),
+            "salary": list(pay.midpoints),
+            "recent": self.metrics.age_groups.get("Under 7 days", []),
+        }
+        for category, groups in (
+            ("skill", self.metrics.skills),
+            ("employer", self.metrics.employers),
+        ):
+            groups_by_key.update(
+                {f"{category}.{index}": group for index, group in enumerate(groups.values())}
+            )
         for item in self.insights:
+            if item.metric_id not in groups_by_key or set(item.ids) != set(
+                groups_by_key[item.metric_id]
+            ):
+                raise ValueError("Finding lacks matching source evidence")
             total = (
                 self.notes.unique
                 if item.metric_id == "demand"
@@ -256,7 +296,17 @@ class MarketBrief(Model):
             )
             if item.denominator != total:
                 raise ValueError("Incorrect evidence denominator")
-        expected = (pay.q25, pay.q75) if len(pay.midpoints) >= 5 else None
+        if quartiles(pay.midpoints.values()) != (pay.q25, pay.median, pay.q75):
+            raise ValueError("Incorrect midpoint quartiles")
+        if "skill_evidence" in self.metrics.model_fields_set and {
+            k: set(v) for k, v in self.metrics.skill_evidence.items()
+        } != {k: set(v) for k, v in self.metrics.skills.items()}:
+            raise ValueError("Missing skill evidence")
+        if set(pay.pay_evidence) - set(pay.disclosed_ids) or set(pay.unknown_prediction_ids) & set(
+            pay.disclosed_ids
+        ):
+            raise ValueError("Invalid salary evidence")
+        expected = (pay.q25, pay.q75) if len(pay.midpoints) >= BAND_MINIMUM else None
         if self.recommendation.salary_band != expected:
             raise ValueError("Salary recommendation does not match observations")
         if not len(ids) <= self.notes.analysed == self.metrics.analysed <= self.notes.unique:

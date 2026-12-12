@@ -81,6 +81,14 @@ def main():
             page.get_by_text(tab, exact=True).first.click()
             expect(page.get_by_text(check, exact=True)).to_be_visible()
             capture(tab)
+            if tab == "Skills":
+                count = page.locator(".rank").count()
+                assert count == 10
+                page.get_by_text("Show all ", exact=False).first.click()
+                expect(page.get_by_text("Show top skills", exact=True)).to_be_visible()
+                assert page.locator(".rank").count() > count
+                page.get_by_text("Show top skills", exact=True).click()
+                expect(page.locator(".rank")).to_have_count(10)
             if tab == "Evidence":
                 page.get_by_role("combobox").last.press("ArrowDown")
                 page.keyboard.press("ArrowDown")

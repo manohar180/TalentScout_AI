@@ -45,3 +45,28 @@ class Limits(Model):
         if self.extended_days < self.days:
             raise ValueError("Extended window must include initial window")
         return self
+
+
+class RequestPolicy(Model):
+    require_fetch_confirmation: bool = True
+    local_limit: int = Field(default=25, ge=1)
+    development_limit: int = Field(default=8, ge=1)
+    max_pages: int = Field(default=12, ge=1, le=12)
+    page_size: int = Field(default=50, ge=1, le=50)
+
+    @classmethod
+    def load(cls, values):
+        confirm = (
+            str(values.get("REQUIRE_FETCH_CONFIRMATION", values.get("LOW_QUOTA", "true")))
+            .strip()
+            .lower()
+            != "false"
+        )
+        overrides = {
+            name: values[key]
+            for name in ("local_limit", "max_pages", "page_size")
+            if values.get(key := "ADZUNA_" + name.upper())
+        }
+        if not confirm:
+            overrides.setdefault("page_size", 25)
+        return cls(require_fetch_confirmation=confirm, **overrides)

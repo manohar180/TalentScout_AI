@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from .analytics import aggregate, folded, scoped_analyses
 from .config import COUNTRIES, Limits
 from .model import batches, extract
-from .normalise import identities, normalise
+from .normalise import LOCAL_CURRENCY, identities, normalise
 from .provider import ProviderError, jobs_tool
 from .report import make_brief
 from .schema import SearchLog, SearchPlan, SearchQuery, Status
@@ -40,6 +40,7 @@ def merge_warnings(left: list[str], right: list[str]) -> list[str]:
 class State(TypedDict, total=False):
     approval: str
     declined: bool
+    preferred_currency: str | None
     original: str
     as_of: str
     review: bool
@@ -127,6 +128,16 @@ def build_graph(brain, provider, checkpointer, limits=None):
                 req.questions.append("Which occupation and discipline are you hiring for?")
             if not req.location or not req.country:
                 req.questions.append("Which city or region and country should the search cover?")
+        if (
+            not req.currency
+            and s.get("preferred_currency")
+            and s["preferred_currency"] == LOCAL_CURRENCY.get(req.country)
+        ):
+            req.currency = s["preferred_currency"]
+            req.assumptions = [
+                *req.assumptions[:5],
+                f"Applied saved currency preference ({req.currency}).",
+            ]
         updates = {"request": req.model_dump()}
         if req.questions and len(s["exchanges"]) >= 2:
             updates.update(
@@ -219,7 +230,7 @@ def build_graph(brain, provider, checkpointer, limits=None):
         }
 
     def confirm(s: State, config: RunnableConfig):
-        if not getattr(provider, "low_quota", False):
+        if not getattr(provider, "require_fetch_confirmation", False):
             return {"approval": ""}
         reply = interrupt(
             {
@@ -250,7 +261,7 @@ def build_graph(brain, provider, checkpointer, limits=None):
         )
         try:
             read = provider.page
-            if getattr(provider, "low_quota", False):
+            if getattr(provider, "require_fetch_confirmation", False):
                 read = partial(read, approval=s.get("approval", ""))
             response = jobs_tool(read, page, s["size"]).invoke(s["query"])
         except ProviderError as exc:
@@ -337,19 +348,22 @@ def build_graph(brain, provider, checkpointer, limits=None):
             or (s["postings"] and not s["analyses"])
         ):
             return "aggregate"
-        if s["more"] and remaining >= s["size"]:
+        # A full page with very few matches should not exhaust the entire search budget.
+        poor_yield = relevant < min(limits.sufficient, s["plan"]["target"]) and relevant * 5 < len(
+            s["postings"]
+        )
+        can_expand = s["round"] < limits.rounds and options({**s, "round": s["round"] + 1}, limits)
+        if s["more"] and remaining >= s["size"] and not (poor_yield and can_expand):
             return "confirm"
-        if (
-            relevant < min(limits.sufficient, s["plan"]["target"])
-            and s["round"] < limits.rounds
-            and options({**s, "round": s["round"] + 1}, limits)
-        ):
+        if relevant < min(limits.sufficient, s["plan"]["target"]) and can_expand:
             return "broaden"
         return "aggregate"
 
     def measure(s):
         scoped, warnings = scoped_analyses(s)
-        m = aggregate(s["postings"], scoped, s["as_of"], s["request"].get("currency"))
+        m = aggregate(
+            s["postings"], scoped, s["as_of"], s["request"].get("currency"), s["request"]["role"]
+        )
         if not m.relevant_ids:
             if s["postings"] and (len(s["postings"]) > m.analysed or m.unknown):
                 return fail(

@@ -2,7 +2,16 @@
 
 import re
 
-from .schema import HiringOutlook, Insight, MarketBrief, MarketMetrics, Recommendation, RunNotes
+from .schema import (
+    BAND_MINIMUM,
+    DISPLAY_MINIMUM,
+    HiringOutlook,
+    Insight,
+    MarketBrief,
+    MarketMetrics,
+    Recommendation,
+    RunNotes,
+)
 
 
 def strength(count, quality=1.0):
@@ -22,7 +31,7 @@ def outlook(metrics, quality):
         return HiringOutlook(
             category="Competitive",
             confidence="Low",
-            reason=f"With {employers} named employers and {recent} recent ads among {n} postings, evidence is too limited to judge hiring difficulty.",
+            reason="Provisional planning assumption — insufficient evidence to assess actual hiring difficulty.",
         )
     if employers >= 15 and recent / n >= 0.5:
         category, reason = (
@@ -52,6 +61,13 @@ def make_brief(state, brain):
     known_employers = sum(map(len, m.employers.values()))
     if known_employers >= 15 and max(map(len, m.employers.values())) > known_employers / 2:
         warnings.append("One named employer supplied over half of the employer-attributed sample.")
+    if any(log["round"] > 1 or log["error"] for log in state["logs"]):
+        quality = min(quality, 0.84)
+    if (
+        any(log["matches"] and log["matches"] > log["retrieved"] for log in state["logs"])
+        and len(state["logs"]) == 1
+    ):
+        warnings.append("Only the first page of available advertisements was reviewed.")
     if warnings or len({log["query"]["days"] for log in state["logs"]}) > 1:
         quality = min(quality, 0.84)
     pay = m.compensation
@@ -60,6 +76,13 @@ def make_brief(state, brain):
     def add(key, finding, ids, denominator, confidence=None):
         candidates[key] = Insight(
             metric_id=key,
+            limitation=(
+                "Only available snippets were checked."
+                if key.startswith("skill.")
+                else "Only comparable advertised amounts are included."
+                if key == "salary"
+                else "Only retrieved advertisements are represented."
+            ),
             finding=finding,
             ids=ids,
             supporting_count=len(ids),
@@ -99,6 +122,8 @@ def make_brief(state, brain):
             f"Median advertised salary midpoint was {pay.median:,.2f} {pay.currency} per {pay.period} "
             f"across {k} comparable ads."
         )
+        if k >= DISPLAY_MINIMUM
+        else f"Comparable observations · {k}. At least {DISPLAY_MINIMUM} are needed to describe a distribution."
         if k
         else "The sample contained no comparable advertised pay."
     )
@@ -110,9 +135,17 @@ def make_brief(state, brain):
     except Exception:
         order = ["demand", "salary", "skill.0", "employer.0", "recent"]
         warnings.append("The model could not order findings. The standard evidence order was used.")
-    # Keep the model's lead finding and reserve space for each market dimension.
-    priorities = [order[0], "recent", "salary", "skill.0", *order]
-    insights = [candidates[k] for k in dict.fromkeys(priorities) if k in candidates][:5]
+    # The model breaks ties within each evidence tier. Never lead with a secondary skill.
+    priorities = list(
+        dict.fromkeys(["demand", "skill.0", "salary", "recent", "employer.0", *order])
+    )
+    insights = [candidates[key] for key in priorities if key in candidates][:5]
+    insights.sort(
+        key=lambda i: (
+            ["High", "Medium", "Low"].index(i.confidence),
+            order.index(i.metric_id) if i.metric_id in order else len(order),
+        )
+    )
     # A lead requirement must recur across independent employers with adequate coverage.
     d = len(m.description_ids)
     employer_of = {pid: name for name, ids in m.employers.items() for pid in ids}
@@ -140,27 +173,57 @@ def make_brief(state, brain):
             else ""
         )
         policy = support + policy
-    title = request["role"]
+    requested = request["role"]
+
+    def title_key(value):
+        return re.sub(r"[\s,./–_-]+", " ", value.casefold()).strip()
+
+    variants = [
+        (t, len(ids)) for t, ids in m.titles.items() if title_key(t) == title_key(requested)
+    ]
+    title, count = max(variants, key=lambda pair: pair[1], default=(requested, 0))
+    title_reason = (
+        f"Used by {count} relevant postings with the same scope."
+        if count >= 2
+        else "Retained the requested title because no matching wording recurred."
+    )
+    if count < 2:
+        title = requested
+    directional = ""
+    if m.skills and not leads:
+        name, ids = next(iter(m.skills.items()))
+        directional = f"{name} appeared in {len(ids)} of {d} descriptions. Confirm its importance with the hiring manager. "
+
     rec = Recommendation(
         title=title,
+        title_reason=title_reason,
         skills=leads,
         skills_reason=policy
         if leads
-        else f"No skill cleared the evidence threshold for {title}. Confirm priorities with the hiring manager. "
+        else (
+            directional
+            or f"No skill cleared the evidence threshold for {title}. Confirm priorities with the hiring manager. "
+        )
         + policy,
-        salary_band=(pay.q25, pay.q75) if k >= 5 else None,
+        salary_band=(pay.q25, pay.q75) if k >= BAND_MINIMUM else None,
         salary_reason=(
             f"Middle half of {k} comparable advertised midpoints in {pay.currency} per {pay.period}."
-            if k >= 5
+            if k >= BAND_MINIMUM
             else (
                 "No postings disclosed pay. Confirm base pay with employers before setting a band."
                 if not pay.disclosed_ids
                 else "None of the disclosed amounts could be compared. Confirm base pay and pay periods with employers."
                 if not k
-                else f"Only {k} comparable figures were available. Verify at least five before setting a band."
+                else f"Comparable observations · {k}. Verify at least {BAND_MINIMUM} before setting a band."
             )
         ),
     )
+    if k and salary_conf == "Low":
+        rec.salary_reason += " Low confidence. Use these figures only as a starting point."
+    if pay.disclosed_ids and len(pay.exclusions.get("Pay period unavailable", [])) == len(
+        pay.disclosed_ids
+    ):
+        rec.salary_reason = f"{len(pay.disclosed_ids)} postings disclosed pay without a usable pay period. Confirm the period before comparing rates."
     assumptions = [
         *request.get("assumptions", []),
         *request.get("constraints", []),
@@ -170,7 +233,7 @@ def make_brief(state, brain):
     ]
     if n < min(state["plan"]["target"], state["minimum"]):
         warnings.append("The search ended below the minimum relevant sample.")
-    if k < 5:
+    if k < BAND_MINIMUM:
         warnings.append(rec.salary_reason)
     if m.unknown:
         warnings.append(
@@ -195,13 +258,15 @@ def make_brief(state, brain):
     action = (
         f"Consider highlighting {leads[0]} in the {title} description ({len(m.skills[leads[0]])} of {d} descriptions)"
         if leads
+        else f"Check whether {next(iter(m.skills))} matters for {title} ({len(next(iter(m.skills.values())))} of {d} descriptions)"
+        if m.skills
         else f"Confirm the essential skills for {title} before advertising"
     )
     pay_line = (
         f"use {pay.currency} {pay.q25:,.2f}–{pay.q75:,.2f} per {pay.period} as a starting range from {k} comparable ads"
         if rec.salary_band
         else (
-            f"verify pay separately because only {k} of {n} ads supplied comparable figures"
+            f"verify pay separately because comparable pay was available in just {k} of {n} ads"
             if k
             else "check pay with employers because the sample lacks comparable figures"
         )
@@ -241,7 +306,7 @@ def markdown(b: MarketBrief) -> str:
         f"**{b.outlook.category}** · {b.outlook.confidence} confidence. {escape(b.outlook.reason)}",
         "## Findings",
         "\n".join(
-            f"- {escape(i.finding)} {i.confidence} confidence ({len(i.ids)}/{i.denominator})."
+            f"- {escape(i.finding)} {i.confidence} confidence ({len(i.ids)}/{i.denominator}). {escape(i.limitation)}"
             for i in b.insights
         ),
         "## Compensation",
@@ -251,7 +316,11 @@ def markdown(b: MarketBrief) -> str:
     lines.extend(f"{escape(reason)} · {len(ids)}" for reason, ids in p.exclusions.items())
     if p.predicted_ids:
         lines.append(f"Predicted pay excluded from disclosures · {len(p.predicted_ids)}")
-    if p.median is not None:
+    if p.unknown_prediction_ids:
+        lines.append(f"Unverified prediction status · {len(p.unknown_prediction_ids)}")
+    if p.currency:
+        lines.append(f"Currency · {p.currency} · Period · {p.period or 'unavailable'}")
+    if len(p.midpoints) >= DISPLAY_MINIMUM:
         lines.append(
             f"Employment basis · {escape(p.basis)} · Monthly amounts converted to yearly · {len(p.annualised_ids)}"
         )
@@ -261,8 +330,9 @@ def markdown(b: MarketBrief) -> str:
     lines.extend(
         [
             "## Recommendations",
-            f"Suggested title · {escape(r.title)}",
-            "Lead with · " + (", ".join(map(escape, r.skills)) or "Insufficient skill evidence."),
+            f"Suggested title · {escape(r.title)} · {escape(r.title_reason)}",
+            "Lead with · "
+            + (", ".join(map(escape, r.skills)) or "Confirm priorities before advertising."),
             (
                 "Suggested band · " + f"{r.salary_band[0]:,.2f}–{r.salary_band[1]:,.2f}. "
                 if r.salary_band
@@ -273,7 +343,7 @@ def markdown(b: MarketBrief) -> str:
             "## Observed skills",
             "\n".join(
                 f"- {escape(k)} · {len(v)}/{len(m.description_ids)} descriptions"
-                for k, v in list(m.skills.items())[:10]
+                for k, v in m.skills.items()
             )
             or "No verified mentions.",
             "## Additional requirements",

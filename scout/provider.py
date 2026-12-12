@@ -35,16 +35,23 @@ def retry_delay(header: str, attempt: int) -> float:
 
 class Adzuna:
     def __init__(
-        self, app_id: str, key: str, transport=None, sleep=time.sleep, *, usage=None, low_quota=None
+        self,
+        app_id: str,
+        key: str,
+        transport=None,
+        sleep=time.sleep,
+        *,
+        usage=None,
+        require_fetch_confirmation=None,
     ):
         if transport is None and usage is None:
             folder = ROOT / ".local"
             folder.mkdir(exist_ok=True)
             usage = Usage(folder / "usage.sqlite")
         self.usage = usage
-        self.low_quota = (usage is not None if low_quota is None else low_quota) or bool(
-            usage and usage.codex
-        )
+        self.require_fetch_confirmation = (
+            usage is not None if require_fetch_confirmation is None else require_fetch_confirmation
+        ) or bool(usage and usage.development)
         self._auth = {"app_id": app_id, "app_key": key}
         self.transport = transport
         self.sleep = sleep
@@ -53,7 +60,7 @@ class Adzuna:
             logging.getLogger(logger).setLevel(logging.WARNING)
 
     def page(self, query: SearchQuery, page: int, size: int, *, approval: str = "") -> Page:
-        if self.low_quota and (not approval or self.usage is None):
+        if self.require_fetch_confirmation and (not approval or self.usage is None):
             raise ProviderError("Confirm one Adzuna request before fetching.")
         try:
             query = SearchQuery.model_validate(query.model_dump())
@@ -83,11 +90,14 @@ class Adzuna:
             params["where"] = query.location
 
         with httpx.Client(timeout=10, transport=self.transport, follow_redirects=False) as client:
-            attempts = 1 if self.low_quota else 3
+            attempts = 1 if self.require_fetch_confirmation else 3
             for attempt in range(attempts):
                 header = ""
                 if self.usage:
-                    self.usage.reserve(approval if self.low_quota else uuid4().hex, self.low_quota)
+                    self.usage.reserve(
+                        approval if self.require_fetch_confirmation else uuid4().hex,
+                        self.require_fetch_confirmation,
+                    )
                 try:
                     response = client.get(
                         url, params=params, headers={"Accept": "application/json"}

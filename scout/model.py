@@ -24,7 +24,8 @@ def messages(instruction, data):
 
 
 class Gemini:
-    def __init__(self, key, name):
+    def __init__(self, key, name, fallback=None):
+        self.fallback = Gemini(key, fallback).chat if fallback and fallback != name else None
         self.chat = ChatGoogleGenerativeAI(
             model=name,
             api_key=key,
@@ -35,16 +36,21 @@ class Gemini:
         )
 
     def structured(self, schema, prompt, data, *, attempts=2, validate=None):
-        for _ in range(attempts):
+        clients = [self.chat] * attempts
+        if attempts > 1 and getattr(self, "fallback", None):
+            clients.append(self.fallback)
+        for client in clients:
             try:
-                answer = self.chat.with_structured_output(schema, method="json_schema").invoke(
+                answer = client.with_structured_output(schema, method="json_schema").invoke(
                     messages(prompt, data)
                 )
                 answer = schema.model_validate(answer)
                 if validate:
                     validate(answer)
                 return answer
-            except Exception:
+            except Exception as exc:
+                if getattr(exc, "status_code", None) in (401, 403):
+                    break
                 prompt += (
                     " The previous response was invalid. Use only the supplied IDs and schema."
                 )
@@ -93,10 +99,10 @@ class Gemini:
             Batch,
             "Classify every posting against the hiring request, including location and all hard "
             "constraints. Use unknown where evidence is insufficient. Return its exact opaque ID. "
-            "Judge core occupation, specialty, seniority and duties, never isolated keywords, "
+            "Allow seniority prefixes unless a level is specified. A narrower speciality needs evidence of core work. Keep uncertain when duties or hard constraints cannot be established. Judge core occupation, specialty, seniority and duties, never isolated keywords, "
             "tools or a mention of the target role as a collaborator. Mark conflicting duties or "
             "constraints irrelevant. Use relevant with match direct for the requested title, "
-            "or match equivalent for different wording ONLY with two distinct verbatim description "
+            "or match equivalent for different wording. When the title contains every role word with extra wording, one verbatim duty excerpt of four or more words can suffice. Otherwise require two distinct description "
             "quotes of at least three words each in evidence showing the defining duties and context. "
             "Otherwise use unknown. Explain the deciding facts. For direct and nonmatches use empty evidence. "
             "Classify each mention separately as technical, professional, tool, interpersonal, "

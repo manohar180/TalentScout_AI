@@ -155,7 +155,6 @@ def test_pay_breakdown():
         "Different pay period",
         "Different employment basis",
         "Incomplete range",
-        "Pay period and currency unavailable",
     }
     b = MarketBrief.model_validate(begin(fixture_runner(rows, rounds=1)[0]).values["brief"])
     assert b.recommendation.salary_band == (24000, 48000)

@@ -17,7 +17,7 @@ def guarded(tmp_path, code=200):
         calls.append(request.url.path)
         return httpx.Response(code, json={"count": 10, "results": [row(1, created=None)]})
 
-    usage = Usage(tmp_path / "quota.sqlite", codex=True)
+    usage = Usage(tmp_path / "quota.sqlite", development=True)
     provider = Adzuna("fake", "fake", httpx.MockTransport(handle), usage=usage)
     runner, _, _ = fixture_runner(jobs=provider, page_size=1)
     return runner, provider, calls
@@ -67,9 +67,9 @@ def test_cancel_and_direct_provider_access_are_free(tmp_path):
 def test_both_hard_stops_survive_restart(tmp_path):
     path = tmp_path / "quota.sqlite"
     for i in range(8):
-        Usage(path, codex=True).reserve(str(i), True)
+        Usage(path, development=True).reserve(str(i), True)
     with pytest.raises(ProviderError):
-        Usage(path, codex=True).reserve("ninth", True)
+        Usage(path, development=True).reserve("ninth", True)
     for i in range(8, 25):
         Usage(path).reserve(str(i), True)
     with pytest.raises(ProviderError):

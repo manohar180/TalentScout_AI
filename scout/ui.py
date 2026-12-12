@@ -5,9 +5,10 @@ import streamlit as st
 from streamlit.web.server.starlette.starlette_app_utils import decode_xsrf_token_string
 
 from .graph import start_state
+from .normalise import LOCAL_CURRENCY
 from .report import escape, markdown
 from .runtime import REQUIRED, browser_thread, configuration, live_runner
-from .schema import MarketBrief
+from .schema import DISPLAY_MINIMUM, MarketBrief
 
 
 @st.cache_resource
@@ -106,7 +107,19 @@ def evidence(b, postings, analyses):
         st.write(escape(a["reason"]))
         for quote in a.get("evidence", []):
             st.text(f"“{quote}”")
+        for name, quotes in m.skill_evidence.items():
+            if pid in quotes:
+                st.text(f"{name} · “{quotes[pid]}”")
+        if pid in m.compensation.pay_evidence:
+            st.text(m.compensation.pay_evidence[pid])
         for skill in a["skills"]:
+            if m.skill_evidence and skill["kind"] not in {
+                "qualification",
+                "certification",
+                "experience",
+                "licence",
+            }:
+                continue
             st.text(f"{skill['kind'].capitalize()} · {skill['term']}  —  “{skill['excerpt']}”")
         if pid in m.compensation.midpoints:
             st.write(
@@ -163,12 +176,11 @@ def results(b: MarketBrief, postings: dict, analyses: dict):
                 f"{b.outlook.confidence} confidence · Based on employer activity and recent ads. Candidate supply is unknown."
             )
         st.write("**Suggested title**  ·  " + escape(r.title))
+        if r.title_reason:
+            st.caption(escape(r.title_reason))
         st.write(
             "**Lead skills**  ·  "
-            + escape(
-                ", ".join(r.skills)
-                or "Confirm priorities with the hiring manager. See Skills for the evidence threshold."
-            )
+            + escape(", ".join(r.skills) or r.skills_reason.split("Lead skills require")[0])
         )
         st.write("**Pay guidance**  ·  " + (band(b) if r.salary_band else r.salary_reason))
     elif section == "Compensation":
@@ -176,7 +188,7 @@ def results(b: MarketBrief, postings: dict, analyses: dict):
         st.write(
             f"{len(p.disclosed_ids)} of {n} postings disclosed pay ({p.disclosure_rate:.1%}). {k} of {n} were comparable ({p.comparable_coverage:.1%})."
         )
-        if k:
+        if k >= DISPLAY_MINIMUM:
             st.caption(
                 f"Advertised midpoints · {p.currency} per {p.period} · Working hours {p.basis or 'unspecified'}"
             )
@@ -192,6 +204,14 @@ def results(b: MarketBrief, postings: dict, analyses: dict):
             )
             if p.annualised_ids:
                 st.caption(f"{len(p.annualised_ids)} monthly figures multiplied by 12.")
+        if k and k < DISPLAY_MINIMUM:
+            st.caption(f"Observed unit · {p.currency} per {p.period}")
+        if not k and p.currency:
+            st.caption(f"Currency · {p.currency} · No comparable period")
+        if p.unknown_prediction_ids:
+            st.caption(
+                f"{len(p.unknown_prediction_ids)} provider amounts had unverified prediction status."
+            )
         if r.salary_band:
             st.write("**Suggested band** · " + band(b))
         st.write(r.salary_reason)
@@ -210,7 +230,13 @@ def results(b: MarketBrief, postings: dict, analyses: dict):
             st.write("**Suggested skills** · " + escape(", ".join(r.skills)))
         st.write(escape(r.skills_reason))
         st.caption("Other mentions are directional. Short snippets can omit requirements.")
-        show = len(m.skills) > 10 and st.toggle("Show all skills")
+        show = False
+        if len(m.skills) > 10:
+            key = f"expanded-{b.as_of.isoformat()}"
+            show = st.session_state.get(key, False)
+            if st.button("Show top skills" if show else f"Show all {len(m.skills)} skills"):
+                st.session_state[key] = not show
+                st.rerun()
         ranks(m.skills, d, len(m.skills) if show else 10)
         if m.qualifications:
             st.write("**Qualifications and experience**")
@@ -333,7 +359,11 @@ def screen(runner=None, fixture_label=None):
     if fixture_label:
         st.caption(fixture_label)
     if runner is None:
-        config = configuration()
+        try:
+            app_secrets = st.secrets.to_dict()
+        except FileNotFoundError:
+            app_secrets = {}
+        config = configuration(app_secrets)
         missing = [k for k in REQUIRED if not config[k]]
         if not missing:
             try:
@@ -396,6 +426,22 @@ def screen(runner=None, fixture_label=None):
                 "Engineer in Texas",
             ]:
                 st.button(example, on_click=reset, args=(example,))
+        preferred = runner.preferences.read(owner) if runner else None
+        if runner:
+            with st.expander("Currency preference" + (f" · {preferred}" if preferred else "")):
+                st.caption(
+                    "Optional for this browser until the server restarts. Only used in matching markets. A request always takes precedence."
+                )
+                codes = sorted(set(LOCAL_CURRENCY.values()))
+                choice = st.selectbox(
+                    "Preferred currency", codes, index=codes.index(preferred) if preferred else None
+                )
+                if st.button("Remember currency", disabled=not choice):
+                    runner.preferences.save(owner, choice)
+                    st.rerun()
+                if preferred and st.button("Clear preference"):
+                    runner.preferences.save(owner, None)
+                    st.rerun()
         if missing:
             st.info(
                 "To enable live research, set "
@@ -410,7 +456,10 @@ def screen(runner=None, fixture_label=None):
                 st.query_params["research"] = locator
                 execute(
                     browser_thread(locator, owner),
-                    initial=start_state(request, st.session_state.review),
+                    initial={
+                        **start_state(request, st.session_state.review),
+                        "preferred_currency": preferred,
+                    },
                 )
         return
 
@@ -423,7 +472,7 @@ def screen(runner=None, fixture_label=None):
             st.text(" ".join(e["questions"]) + "\n" + e["answer"])
         if data["kind"] == "quota":
             q = data["query"]
-            total = runner.usage.counts()[0] if runner.usage else 0
+            exhausted = runner.usage and runner.usage.counts()[0] >= runner.usage.policy.local_limit
             enough = data["relevant"] >= state["minimum"]
             st.subheader("Confirm one Adzuna request")
             st.text(f"{q['title']} · {q['location']} ({q['country'].upper()})")
@@ -441,7 +490,7 @@ def screen(runner=None, fixture_label=None):
                 accept = st.form_submit_button(
                     "Fetch one page",
                     type="secondary" if enough else "primary",
-                    disabled=total >= 25,
+                    disabled=bool(exhausted),
                 )
                 decline = st.form_submit_button(
                     "Finish with current results" if state["logs"] else "Cancel",

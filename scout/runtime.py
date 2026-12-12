@@ -8,21 +8,35 @@ from threading import RLock
 
 from dotenv import dotenv_values
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 
-from .config import ROOT, Limits
+from .config import ROOT, Limits, RequestPolicy
 from .graph import build_graph, thread
 from .model import Gemini
+from .normalise import LOCAL_CURRENCY
 from .provider import Adzuna
 from .quota import Usage
 
 REQUIRED = ("GOOGLE_API_KEY", "ADZUNA_APP_ID", "ADZUNA_APP_KEY")
 
 
-def configuration():
-    values = {**dotenv_values(ROOT / ".env", encoding="utf-8-sig"), **os.environ}
+def configuration(secrets=None):
+    values = {**(secrets or {}), **dotenv_values(ROOT / ".env", encoding="utf-8-sig"), **os.environ}
+    if "REQUIRE_FETCH_CONFIRMATION" not in values:
+        values["REQUIRE_FETCH_CONFIRMATION"] = values.get("LOW_QUOTA", "true")
     return {
-        k: values.get(k, "") for k in (*REQUIRED, "GEMINI_MODEL", "ANALYSIS_WORKERS", "LOW_QUOTA")
+        k: values.get(k, "")
+        for k in (
+            *REQUIRED,
+            "GEMINI_MODEL",
+            "GEMINI_FALLBACK_MODEL",
+            "ANALYSIS_WORKERS",
+            "REQUIRE_FETCH_CONFIRMATION",
+            "ADZUNA_LOCAL_LIMIT",
+            "ADZUNA_MAX_PAGES",
+            "ADZUNA_PAGE_SIZE",
+        )
     }
 
 
@@ -32,8 +46,34 @@ def browser_thread(locator: str, owner: str) -> str | None:
     return hashlib.sha256(f"{owner}|{locator}".encode()).hexdigest()
 
 
+class Preferences:
+    """Browser-scoped opt-in memory across threads for this server process."""
+
+    def __init__(self):
+        self.store = InMemoryStore()
+
+    def namespace(self, owner):
+        if not owner:
+            raise ValueError("A browser identity is required.")
+        return ("preferences", hashlib.sha256(owner.encode()).hexdigest())
+
+    def save(self, owner, currency):
+        namespace = self.namespace(owner)
+        if not currency:
+            self.store.delete(namespace, "currency")
+        elif currency in LOCAL_CURRENCY.values():
+            self.store.put(namespace, "currency", {"code": currency})
+        else:
+            raise ValueError("Unsupported currency")
+
+    def read(self, owner):
+        item = self.store.get(self.namespace(owner), "currency")
+        return item.value["code"] if item else None
+
+
 class Runner:
     def __init__(self, graph, usage=None):
+        self.preferences = Preferences()
         self.graph = graph
         self.usage = usage
         self.locks = [RLock() for _ in range(32)]
@@ -63,22 +103,34 @@ class Runner:
             return self.snapshot(run)
 
 
-def live_runner(config, *, codex=False):
+def live_runner(config, *, development=False):
     if any(not config[k] for k in REQUIRED):
         raise ValueError("Gemini and Adzuna credentials are required.")
-    limited = codex or str(config.get("LOW_QUOTA", "")).strip().lower() != "false"
-    limits = Limits(workers=config.get("ANALYSIS_WORKERS") or 1, page_size=50 if limited else 25)
+    policy = RequestPolicy.load(config)
+    limited = development or policy.require_fetch_confirmation
+    limits = Limits(
+        workers=config.get("ANALYSIS_WORKERS") or 1,
+        page_size=policy.page_size,
+        pages=policy.max_pages,
+    )
     folder = ROOT / ".local"
     folder.mkdir(exist_ok=True)
     try:
-        brain = Gemini(config["GOOGLE_API_KEY"], config["GEMINI_MODEL"] or "gemini-3.5-flash-lite")
+        brain = Gemini(
+            config["GOOGLE_API_KEY"],
+            config["GEMINI_MODEL"] or "gemini-3.5-flash-lite",
+            config.get("GEMINI_FALLBACK_MODEL"),
+        )
     except Exception:
         raise ValueError(
             "Gemini client setup failed. Check the local model and key settings."
         ) from None
     saver = SqliteSaver(sqlite3.connect(folder / "research.sqlite", check_same_thread=False))
-    usage = Usage(folder / "usage.sqlite", codex=codex)
+    usage = Usage(folder / "usage.sqlite", development=development, policy=policy)
     provider = Adzuna(
-        config["ADZUNA_APP_ID"], config["ADZUNA_APP_KEY"], usage=usage, low_quota=limited
+        config["ADZUNA_APP_ID"],
+        config["ADZUNA_APP_KEY"],
+        usage=usage,
+        require_fetch_confirmation=limited,
     )
     return Runner(build_graph(brain, provider, saver, limits), usage if limited else None)

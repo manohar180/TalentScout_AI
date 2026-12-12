@@ -1,15 +1,24 @@
-# Live sample runs
+# Historical live samples
 
-The [Bengaluru brief](clear_request/brief.md) proceeded without clarification. The [Houston brief](ambiguous_request/brief.md) followed a [clarification exchange](ambiguous_request/request.md). Each used one live Adzuna page. Both reports withhold a salary band because the advertised amounts lacked sufficient comparable evidence.
+Both cases used one approved page of actual Adzuna results and Gemini analysis. Each folder preserves the original request, clarification history and both report formats.
 
-To generate fresh examples in a new directory, run the command below with configured Gemini and Adzuna credentials.
+- [Bengaluru request](clear_request/request.md) · [Markdown](clear_request/brief.md) · [JSON](clear_request/brief.json)
+- [Houston clarification](ambiguous_request/request.md) · [Markdown](ambiguous_request/brief.md) · [JSON](ambiguous_request/brief.json)
+
+These historical outputs predate the current rules. The Houston recommendations include education and a broad discipline. The older parser found no comparable pay in either sample. Original exports lack the evidence needed to reconstruct all exclusion reasons.
+
+## Reproduction
+
+With the original local SQLite checkpoints and run pointers, recalculate from saved classifications and snippets without network calls. Private checkpoints are excluded from Git.
+
+```bash
+python -m scout.samples --offline --case all --output .local/reprocessed
+```
+
+For new live samples with your own configured credentials, run the following command.
 
 ```bash
 python -m scout.samples --case all --output .local/new-samples
 ```
 
-The default quota mode shows the proposed query before each page. Type YES only for the specific request you approve. Press Enter on a later page to finish from the evidence already collected.
-
-Each successful case contains the original request, actual clarification exchange, JSON brief and Markdown brief. The generator writes into a fresh case directory and preserves completed cases. If the second case fails, rerun just that case. Review attribution and your account’s publication terms before sharing. [Adzuna terms](https://developer.adzuna.com/docs/terms_of_service)
-
-The test fixtures in `tests/` exercise the pipeline offline. Only live API-backed outputs belong in these sample directories.
+Each live case requires at least one approved HTTP attempt plus model calls. Review the proposed query before typing YES. Press Enter at a later confirmation to finish with existing results. Use a fresh output directory. Review the evidence before replacing any published report.

@@ -32,7 +32,7 @@ class ScenarioBrain(Brain):
 
 
 class ScenarioJobs(Jobs):
-    low_quota = True
+    require_fetch_confirmation = True
 
     def page(self, query, page, size, *, approval):
         assert approval
@@ -59,7 +59,7 @@ def fixture():
                 else "Example Design and Advanced Industrial Manufacturing Research Partnership"
             },
             created=(datetime.now(UTC) - timedelta(days=i)).isoformat(),
-            description=f"CAD and GD&T required. Computer aided engineering and finite element analysis. Salary: USD {30 + i}/hour.",
+            description=f"CAD and GD&T required. Computer aided engineering and finite element analysis. AutoCAD SolidWorks CATIA MATLAB HVAC Revit ANSYS Git Python. Salary: USD {30 + i}/hour.",
         )
         for i in range(8)
     ]

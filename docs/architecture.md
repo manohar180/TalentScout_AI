@@ -1,17 +1,23 @@
-# How TalentScout turns a request into a brief
+# Architecture
 
-A hiring manager needs to know which claims a small sample of ads supports. I made the unit of evidence a single, relevant, deduplicated advertisement. Every salary observation, employer count and skill mention can be followed back to its posting ID.
+TalentScout helps a hiring team decide which requirements to emphasise and whether advertised pay supports a range. I chose a bounded LangGraph StateGraph because the two most consequential decisions should be visible in code. Is the request clear enough to search? Has the search found enough relevant advertisements?
 
-**Graph and state.** One LangGraph StateGraph owns the interaction. Intake creates a Pydantic hiring request. A conditional edge sends an ambiguous request to clarification, or a clear request to planning. The graph stores JSON-compatible values in a TypedDict. SQLite checkpoints retain the original request, exchanges, plan, queries, page counts, normalized ads, extraction results and final report. Provider credentials stay in the adapter.
+The typed state keeps the original request, clarifications, constraints and plan alongside the active query, page history, postings and analyses. Each posting has a stable identifier. That lets the graph combine results from multiple searches and trace a finding to its supporting advertisements.
 
-**Human decisions.** The clarification node interrupts with one to three previously generated questions. The UI sends the answer back with a Command using the same thread and pending interrupt ID. The graph interprets the resulting conversation again. Unresolved essentials after two exchanges end the run. Optional plan approval uses the same mechanism. Both nodes can replay safely because their first operation is the interrupt.
+Gemini interprets language and chooses a search through a bound LangChain tool. Python checks the arguments against the approved options and controls the endpoint and pagination. After deduplication, LangGraph Send distributes batches to workers. Tool-free extraction treats ad text as untrusted input. Workers return individual classifications and quoted terms. A small registry recovers explicit skill mentions that the model missed.
 
-**Search and analysis.** Gemini chooses a call to a bound LangChain jobs tool. The host checks the arguments against the current scope and controls HTTP destinations, pages and retries. New ads go to tool-free extraction workers. Send supports up to two workers per page. ID-keyed results merge before the graph tests sufficiency. Checking relevance before broadening avoids treating unrelated provider matches as a useful sample. Search stops after at most two expansions.
+Python counts each skill once per relevant posting and computes quartiles across comparable salary midpoints. It checks relevance before deciding whether to retrieve another page or broaden the search. A large response can still contain very few matches. Two expansions are allowed within the hiring constraints. Pydantic validates the evidence counts and pay coverage before the same brief is rendered for the interface, JSON and Markdown.
 
-**Quota control.** By default, a separate interrupt presents the actual model-selected query before each HTTP attempt. A SQLite ledger reserves each approved page once. Declining a subsequent request finishes the brief from existing evidence.
+## Human-in-the-loop
 
-**Output.** Python ranks employers, counts each verified skill once per posting and computes quartiles over individual comparable advertised midpoints. Gemini selects findings by metric ID. The renderer inserts verified figures into a Pydantic MarketBrief shared by JSON, Markdown and Streamlit. A narrative failure preserves the analysis through a deterministic ordering.
+An ambiguous request triggers one to three questions through interrupt(). SQLite preserves the thread while the user considers the answer. Command resumes the outstanding interrupt on that thread. The graph then interprets the original request with the answers. Clear requests skip clarification. An optional plan review and a separate confirmation for each protected provider attempt give users control over scope and cost. A stale submission cannot resume an interrupt twice.
 
-**Failure modes.** Adzuna snippets omit requirements and pay periods. The system can undercount skills or withhold a band even when the full advert contains useful pay. Model-selected equivalents can drift, and missing evidence can leave relevance unknown. Coverage travels with every finding. A failed provider call after useful pages produces a partial brief. A complete outage produces a provider error. A thin sample receives a conservative outlook with an explicit limitation.
+## Failure modes
 
-**With more time.** I would evaluate relevance and alias precision on independently labelled occupations, compare pay extraction to manually annotated adverts, and calibrate the outlook against actual hiring outcomes. A public service would also need authenticated thread ownership, retention and account-wide rate limiting.
+A truncated snippet may omit a key duty, salary period or required skill. Uncertain matches stay outside the relevant count. Predicted pay is excluded and a suggested band needs five comparable observations. Confidence reflects support and coverage. Even a large sample of advertisements cannot establish candidate supply.
+
+Failed model batches leave successful evidence available. A later provider failure can produce a partial report with a warning. A completely failed search produces an error. The request ledger reserves each protected attempt before dispatch, which prevents replay but can overcount after a crash.
+
+## What's next
+
+I would measure relevance and extraction against independently labelled occupations and compare recommendations across successive weeks. Before hosting for multiple teams, I would add authenticated identities, durable shared request limits and retention controls for saved posting evidence.

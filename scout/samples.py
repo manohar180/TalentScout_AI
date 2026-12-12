@@ -1,11 +1,18 @@
 """Generate only real, completed runs. Exports stay local until separately reviewed."""
 
 import argparse
+import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
-from .graph import start_state
-from .report import markdown
+from langgraph.checkpoint.sqlite import SqliteSaver
+
+from .analytics import aggregate, scoped_analyses
+from .config import ROOT
+from .graph import start_state, thread
+from .normalise import LOCAL_CURRENCY, salary
+from .report import make_brief, markdown
 from .runtime import configuration, live_runner
 from .schema import MarketBrief
 
@@ -35,9 +42,10 @@ def generate(runner, case, dest):
         data = pause.value
         q = data["query"]
         total, _ = runner.usage.counts()
+        limit = runner.usage.policy.local_limit
         print(
             f"{q['title']} · {q['location']} ({q['country']}) · {q['days']} days · "
-            f"page {data['page']} · up to {data['size']} ads · estimated {max(0, 25 - total)}/25 left"
+            f"page {data['page']} · up to {data['size']} ads · estimated {max(0, limit - total)}/{limit} left"
         )
         answer = input(
             "Spend one Adzuna call? Type YES to fetch, or Enter to finish with available evidence. "
@@ -68,6 +76,9 @@ def export(state, dest):
     try:
         (output / "brief.json").write_text(b.model_dump_json(indent=2), encoding="utf-8")
         (output / "brief.md").write_text(markdown(b), encoding="utf-8")
+        restored = MarketBrief.model_validate_json((output / "brief.json").read_bytes())
+        if restored != b or markdown(restored) != (output / "brief.md").read_text(encoding="utf8"):
+            raise ValueError("Export verification failed.")
         (output / "request.md").write_text("\n\n".join(lines) + "\n", encoding="utf-8")
         output.rename(dest)
     finally:
@@ -77,15 +88,79 @@ def export(state, dest):
             output.rmdir()
 
 
+class OfflineOrder:
+    def select(self, candidates):
+        return list(candidates)[:5]
+
+
+def reprocess(case, dest, folder=ROOT / ".local"):
+    """Read the original snapshot without running a graph, model or HTTP adapter."""
+    if dest.exists():
+        raise ValueError("Choose a new output directory.")
+    run = (folder / (case.split("_")[0] + ".run")).read_text(encoding="utf8").strip()
+    with (
+        sqlite3.connect(
+            (folder / "research.sqlite").resolve().as_uri() + "?mode=ro", uri=True
+        ) as source,
+        sqlite3.connect(":memory:") as copy,
+    ):
+        source.backup(copy)
+        saved = SqliteSaver(copy).get(thread(run))
+    if not saved:
+        raise ValueError("Missing local checkpoint.")
+    state = saved["channel_values"]
+    if (
+        state.get("original") != CASES[case]
+        or not state.get("brief")
+        or state["postings"].keys() != state["analyses"].keys()
+        or not state["postings"]
+    ):
+        raise ValueError("A matching complete saved run is required.")
+    req = state["request"]
+    for p in state["postings"].values():
+        parsed = salary({"salary_is_predicted": p["predicted"]}, p["description"], req["country"])
+        if parsed.get("period") and not p.get("period"):
+            p.update(parsed)
+        elif p["disclosed"] and not p.get("period"):
+            p["currency"] = p.get("currency") or LOCAL_CURRENCY.get(req["country"])
+    scoped, warnings = scoped_analyses(state)
+    metrics = aggregate(state["postings"], scoped, state["as_of"], req.get("currency"), req["role"])
+    if not metrics.relevant_ids:
+        raise ValueError("No confirmed evidence available.")
+    note = "Offline recalculation from the original saved postings and model classifications. Updated skill, pay and reporting rules. Original provider bounds may be unavailable. No new retrieval or model evaluation."
+    state.update(
+        metrics=metrics.model_dump(), warnings=[note, *state.get("warnings", []), *warnings]
+    )
+    brief = make_brief(state, OfflineOrder())
+    state["brief"] = brief.model_dump(mode="json")
+    export(SimpleNamespace(interrupts=(), values=state), dest)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=[*CASES, "all"], default="all")
     parser.add_argument("--output", type=Path, default=Path("samples"))
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Recalculate local checkpoints without contacting either service.",
+    )
     args = parser.parse_args()
     try:
-        runner = live_runner(configuration())
-        for case in CASES if args.case == "all" else [args.case]:
+        cases = CASES if args.case == "all" else [args.case]
+        if any((args.output / case).exists() for case in cases):
+            raise ValueError("Output already exists. Choose a new destination.")
+        if args.offline:
+            for case in cases:
+                reprocess(case, args.output / case)
+            return
+        runner = live_runner({**configuration(), "REQUIRE_FETCH_CONFIRMATION": "true"})
+        for case in cases:
             generate(runner, case, args.output / case)
+    except (OSError, sqlite3.Error) as exc:
+        parser.exit(
+            1, f"Could not read checkpoints or write sample output ({type(exc).__name__}).\n"
+        )
     except ValueError as e:
         parser.exit(1, str(e) + "\n")
 
