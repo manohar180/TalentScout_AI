@@ -100,7 +100,9 @@ def test_age_boundaries_missing_fields_and_date_coverage():
 
 
 def test_sample_writer_protects_existing_outputs_and_records_actual_exchange(tmp_path):
-    runner, _, _ = fixture_runner([row(1)], target=1)
+    from datetime import UTC, datetime
+
+    runner, _, _ = fixture_runner([row(1, created=datetime.now(UTC).isoformat())], target=1)
     dest = tmp_path / "synthetic-verification-only"
     generate(runner, "ambiguous_request", dest)
     b = MarketBrief.model_validate_json((dest / "brief.json").read_bytes())

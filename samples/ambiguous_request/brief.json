@@ -1,0 +1,569 @@
+{
+  "role": "Mechanical Engineer",
+  "location": "Houston",
+  "as_of": "2026-12-12T07:24:10.102141Z",
+  "summary": "The Adzuna sample contained 47 relevant advertisements for Mechanical Engineer in Houston, spanning 33 named employers. Of those ads, 9 disclosed pay and 0 supplied comparable figures.",
+  "insights": [
+    {
+      "metric_id": "skill.0",
+      "finding": "Geometric Dimensioning & Tolerance appeared in 4 of 47 available relevant descriptions.",
+      "confidence": "Low",
+      "ids": [
+        "ad-us-5998945406",
+        "ad-us-6000583670",
+        "ad-us-6000583674",
+        "ad-us-6000583686"
+      ],
+      "supporting_count": 4,
+      "denominator": 47
+    },
+    {
+      "metric_id": "recent",
+      "finding": "16 of 47 relevant ads were posted in the last week.",
+      "confidence": "Medium",
+      "ids": [
+        "ad-us-5992160657",
+        "ad-us-5995818148",
+        "ad-us-5996806547",
+        "ad-us-5998545195",
+        "ad-us-5998554022",
+        "ad-us-5998945375",
+        "ad-us-5998945377",
+        "ad-us-5998945406",
+        "ad-us-5999328023",
+        "ad-us-5999539825",
+        "ad-us-6000054528",
+        "ad-us-6000583670",
+        "ad-us-6000583674",
+        "ad-us-6000583686",
+        "ad-us-6000597535",
+        "ad-us-6000693458"
+      ],
+      "supporting_count": 16,
+      "denominator": 47
+    },
+    {
+      "metric_id": "salary",
+      "finding": "The sample contained no comparable advertised pay.",
+      "confidence": "Low",
+      "ids": [],
+      "supporting_count": 0,
+      "denominator": 47
+    },
+    {
+      "metric_id": "skill.1",
+      "finding": "BS or MS in Mechanical Engineering appeared in 2 of 47 available relevant descriptions.",
+      "confidence": "Low",
+      "ids": [
+        "ad-us-5971476406",
+        "ad-us-5971603779"
+      ],
+      "supporting_count": 2,
+      "denominator": 47
+    },
+    {
+      "metric_id": "skill.2",
+      "finding": "mechanical engineering appeared in 2 of 47 available relevant descriptions.",
+      "confidence": "Low",
+      "ids": [
+        "ad-us-5964989330",
+        "ad-us-5971474696"
+      ],
+      "supporting_count": 2,
+      "denominator": 47
+    }
+  ],
+  "recommendation": {
+    "title": "Mechanical Engineer",
+    "salary_band": null,
+    "salary_reason": "The sample contains 0 comparable pay observations. Five are required to suggest a band.",
+    "skills": [
+      "Geometric Dimensioning & Tolerance",
+      "BS or MS in Mechanical Engineering",
+      "mechanical engineering"
+    ]
+  },
+  "outlook": {
+    "category": "Competitive",
+    "reason": "The sample spans 33 employers with 16 of 47 relevant ads posted in the last week.",
+    "confidence": "Medium"
+  },
+  "metrics": {
+    "relevant_ids": [
+      "ad-us-5963237073",
+      "ad-us-5963402753",
+      "ad-us-5964184820",
+      "ad-us-5964989330",
+      "ad-us-5966613851",
+      "ad-us-5966802237",
+      "ad-us-5969285741",
+      "ad-us-5970134859",
+      "ad-us-5971474696",
+      "ad-us-5971476406",
+      "ad-us-5971603779",
+      "ad-us-5971862625",
+      "ad-us-5974884759",
+      "ad-us-5974886762",
+      "ad-us-5974888002",
+      "ad-us-5976711471",
+      "ad-us-5979200750",
+      "ad-us-5979757273",
+      "ad-us-5980301101",
+      "ad-us-5981196668",
+      "ad-us-5981241063",
+      "ad-us-5981663980",
+      "ad-us-5981944051",
+      "ad-us-5982279508",
+      "ad-us-5982495473",
+      "ad-us-5986265515",
+      "ad-us-5986265565",
+      "ad-us-5986471786",
+      "ad-us-5989236716",
+      "ad-us-5990017809",
+      "ad-us-5990800096",
+      "ad-us-5992160657",
+      "ad-us-5995818148",
+      "ad-us-5996806547",
+      "ad-us-5998545195",
+      "ad-us-5998554022",
+      "ad-us-5998945375",
+      "ad-us-5998945377",
+      "ad-us-5998945406",
+      "ad-us-5999328023",
+      "ad-us-5999539825",
+      "ad-us-6000054528",
+      "ad-us-6000583670",
+      "ad-us-6000583674",
+      "ad-us-6000583686",
+      "ad-us-6000597535",
+      "ad-us-6000693458"
+    ],
+    "analysed": 50,
+    "unknown": 1,
+    "age_groups": {
+      "Under 7 days": [
+        "ad-us-5992160657",
+        "ad-us-5995818148",
+        "ad-us-5996806547",
+        "ad-us-5998545195",
+        "ad-us-5998554022",
+        "ad-us-5998945375",
+        "ad-us-5998945377",
+        "ad-us-5998945406",
+        "ad-us-5999328023",
+        "ad-us-5999539825",
+        "ad-us-6000054528",
+        "ad-us-6000583670",
+        "ad-us-6000583674",
+        "ad-us-6000583686",
+        "ad-us-6000597535",
+        "ad-us-6000693458"
+      ],
+      "7–29 days": [
+        "ad-us-5963237073",
+        "ad-us-5963402753",
+        "ad-us-5964184820",
+        "ad-us-5964989330",
+        "ad-us-5966613851",
+        "ad-us-5966802237",
+        "ad-us-5969285741",
+        "ad-us-5970134859",
+        "ad-us-5971474696",
+        "ad-us-5971476406",
+        "ad-us-5971603779",
+        "ad-us-5971862625",
+        "ad-us-5974884759",
+        "ad-us-5974886762",
+        "ad-us-5974888002",
+        "ad-us-5976711471",
+        "ad-us-5979200750",
+        "ad-us-5979757273",
+        "ad-us-5980301101",
+        "ad-us-5981196668",
+        "ad-us-5981241063",
+        "ad-us-5981663980",
+        "ad-us-5981944051",
+        "ad-us-5982279508",
+        "ad-us-5982495473",
+        "ad-us-5986265515",
+        "ad-us-5986265565",
+        "ad-us-5986471786",
+        "ad-us-5989236716",
+        "ad-us-5990017809",
+        "ad-us-5990800096"
+      ],
+      "30+ days": [],
+      "Unknown or future": []
+    },
+    "employers": {
+      "SFE": [
+        "ad-us-5998945375",
+        "ad-us-5998945377",
+        "ad-us-5998945406",
+        "ad-us-6000583670",
+        "ad-us-6000583674",
+        "ad-us-6000583686"
+      ],
+      "Nabors": [
+        "ad-us-5966613851",
+        "ad-us-5966802237",
+        "ad-us-5970134859"
+      ],
+      "Worley": [
+        "ad-us-5971476406",
+        "ad-us-5971603779",
+        "ad-us-5995818148"
+      ],
+      "American Bureau of Shipping": [
+        "ad-us-5989236716",
+        "ad-us-6000597535"
+      ],
+      "Apex Systems": [
+        "ad-us-5998545195",
+        "ad-us-5998554022"
+      ],
+      "Arup": [
+        "ad-us-5974884759",
+        "ad-us-5974888002"
+      ],
+      "Stantec": [
+        "ad-us-5963237073",
+        "ad-us-5971474696"
+      ],
+      "The Corporate Genius": [
+        "ad-us-5981663980",
+        "ad-us-5982495473"
+      ],
+      "AECOM": [
+        "ad-us-5979200750"
+      ],
+      "Cowen Enterprises Group": [
+        "ad-us-5969285741"
+      ],
+      "EnQuest Energy Solutions": [
+        "ad-us-5986265515"
+      ],
+      "HireReady Partners": [
+        "ad-us-5980301101"
+      ],
+      "HMH": [
+        "ad-us-5999328023"
+      ],
+      "Insight Global": [
+        "ad-us-5971862625"
+      ],
+      "iWorkforce Solutions LP": [
+        "ad-us-5981196668"
+      ],
+      "Jobot": [
+        "ad-us-5990800096"
+      ],
+      "Maania Consultancy Services": [
+        "ad-us-5964989330"
+      ],
+      "ManpowerGroup": [
+        "ad-us-5986471786"
+      ],
+      "METECS": [
+        "ad-us-5990017809"
+      ],
+      "Parsons Corporation": [
+        "ad-us-5981944051"
+      ],
+      "Persona AI": [
+        "ad-us-5999539825"
+      ],
+      "Professional": [
+        "ad-us-5992160657"
+      ],
+      "Rise Technical Recruitment": [
+        "ad-us-5976711471"
+      ],
+      "ROI Agency": [
+        "ad-us-6000054528"
+      ],
+      "S&B Houston": [
+        "ad-us-5963402753"
+      ],
+      "SSR Career": [
+        "ad-us-6000693458"
+      ],
+      "System One": [
+        "ad-us-5964184820"
+      ],
+      "Taleo Social Sourcing": [
+        "ad-us-5974886762"
+      ],
+      "Taylor Technical Services, Inc.": [
+        "ad-us-5982279508"
+      ],
+      "Wellbore Integrity Solutions Careers": [
+        "ad-us-5979757273"
+      ],
+      "Worldwide Oilfield Machine": [
+        "ad-us-5996806547"
+      ],
+      "Wylie Consulting Engineers": [
+        "ad-us-5986265565"
+      ],
+      "YK Solutions LLC": [
+        "ad-us-5981241063"
+      ]
+    },
+    "description_ids": [
+      "ad-us-5963237073",
+      "ad-us-5963402753",
+      "ad-us-5964184820",
+      "ad-us-5964989330",
+      "ad-us-5966613851",
+      "ad-us-5966802237",
+      "ad-us-5969285741",
+      "ad-us-5970134859",
+      "ad-us-5971474696",
+      "ad-us-5971476406",
+      "ad-us-5971603779",
+      "ad-us-5971862625",
+      "ad-us-5974884759",
+      "ad-us-5974886762",
+      "ad-us-5974888002",
+      "ad-us-5976711471",
+      "ad-us-5979200750",
+      "ad-us-5979757273",
+      "ad-us-5980301101",
+      "ad-us-5981196668",
+      "ad-us-5981241063",
+      "ad-us-5981663980",
+      "ad-us-5981944051",
+      "ad-us-5982279508",
+      "ad-us-5982495473",
+      "ad-us-5986265515",
+      "ad-us-5986265565",
+      "ad-us-5986471786",
+      "ad-us-5989236716",
+      "ad-us-5990017809",
+      "ad-us-5990800096",
+      "ad-us-5992160657",
+      "ad-us-5995818148",
+      "ad-us-5996806547",
+      "ad-us-5998545195",
+      "ad-us-5998554022",
+      "ad-us-5998945375",
+      "ad-us-5998945377",
+      "ad-us-5998945406",
+      "ad-us-5999328023",
+      "ad-us-5999539825",
+      "ad-us-6000054528",
+      "ad-us-6000583670",
+      "ad-us-6000583674",
+      "ad-us-6000583686",
+      "ad-us-6000597535",
+      "ad-us-6000693458"
+    ],
+    "skills": {
+      "Geometric Dimensioning & Tolerance": [
+        "ad-us-5998945406",
+        "ad-us-6000583670",
+        "ad-us-6000583674",
+        "ad-us-6000583686"
+      ],
+      "BS or MS in Mechanical Engineering": [
+        "ad-us-5971476406",
+        "ad-us-5971603779"
+      ],
+      "mechanical engineering": [
+        "ad-us-5964989330",
+        "ad-us-5971474696"
+      ],
+      "Revit": [
+        "ad-us-5986265565",
+        "ad-us-5998945375"
+      ],
+      "AutoCAD": [
+        "ad-us-5998945375"
+      ],
+      "Bachelor's degree": [
+        "ad-us-5981196668"
+      ],
+      "CAD": [
+        "ad-us-5990017809"
+      ],
+      "Engineering degree": [
+        "ad-us-5992160657"
+      ],
+      "GD&T": [
+        "ad-us-5998945375"
+      ],
+      "HVAC design": [
+        "ad-us-5986265565"
+      ],
+      "machine design": [
+        "ad-us-5986471786"
+      ]
+    },
+    "titles": {
+      "Mechanical Engineer": [
+        "ad-us-5963237073",
+        "ad-us-5971862625",
+        "ad-us-5979200750",
+        "ad-us-5979757273",
+        "ad-us-5986265565",
+        "ad-us-5990017809",
+        "ad-us-5998945375",
+        "ad-us-5998945377",
+        "ad-us-5998945406",
+        "ad-us-6000583674",
+        "ad-us-6000583686"
+      ],
+      "Senior Mechanical Engineer": [
+        "ad-us-5966802237",
+        "ad-us-5971474696",
+        "ad-us-5974888002",
+        "ad-us-5980301101",
+        "ad-us-5981944051",
+        "ad-us-5982495473",
+        "ad-us-5986265515",
+        "ad-us-5986471786"
+      ],
+      "Associate, Mechanical Engineering Lead": [
+        "ad-us-5969285741",
+        "ad-us-5974884759",
+        "ad-us-5981241063"
+      ],
+      "Lead Mechanical Engineer": [
+        "ad-us-5974886762",
+        "ad-us-5981663980",
+        "ad-us-5996806547"
+      ],
+      "Offshore/Mechanical Engineer": [
+        "ad-us-5989236716",
+        "ad-us-6000597535"
+      ],
+      "Intern - Mechanical Engineering (Nabors)": [
+        "ad-us-5970134859"
+      ],
+      "Intern, Mechanical Engineer": [
+        "ad-us-5999539825"
+      ],
+      "Junior Mechanical Engineer": [
+        "ad-us-6000583670"
+      ],
+      "Lead Mechanical Engineer - Offshore": [
+        "ad-us-5971476406"
+      ],
+      "Lead Mechanical Engineer - Onshore": [
+        "ad-us-5971603779"
+      ],
+      "Lead Mechanical Engineer - PE": [
+        "ad-us-5964184820"
+      ],
+      "Mechanical Engineer (Data Center)": [
+        "ad-us-6000054528"
+      ],
+      "Mechanical Engineer - HVAC": [
+        "ad-us-5982279508"
+      ],
+      "Mechanical Engineer - Pipe Stress": [
+        "ad-us-5998545195"
+      ],
+      "Mechanical Engineer - Rotating Equipment & Vibration": [
+        "ad-us-5976711471"
+      ],
+      "Mechanical Engineer I": [
+        "ad-us-6000693458"
+      ],
+      "Mechanical Engineer II": [
+        "ad-us-5966613851"
+      ],
+      "Mechanical Engineer III - Packaged Equipment": [
+        "ad-us-5998554022"
+      ],
+      "Mechanical Engineering Intern": [
+        "ad-us-5999328023"
+      ],
+      "MEP Mechanical Engineer": [
+        "ad-us-5990800096"
+      ],
+      "Senior Materials and Mechanical Engineer": [
+        "ad-us-5992160657"
+      ],
+      "Senior Mechanical Engineer - Mud Pump": [
+        "ad-us-5981196668"
+      ],
+      "Staff Mechanical Engineer": [
+        "ad-us-5963402753"
+      ],
+      "Structures & Mechanisms Mechanical Engineer": [
+        "ad-us-5964989330"
+      ],
+      "Undergraduate Mechanical Engineer": [
+        "ad-us-5995818148"
+      ]
+    },
+    "compensation": {
+      "currency": null,
+      "period": null,
+      "disclosed_ids": [
+        "ad-us-5974884759",
+        "ad-us-5974888002",
+        "ad-us-5976711471",
+        "ad-us-5980301101",
+        "ad-us-5981196668",
+        "ad-us-5981241063",
+        "ad-us-5990800096",
+        "ad-us-5998945375",
+        "ad-us-6000583670"
+      ],
+      "midpoints": {},
+      "disclosure_rate": 0.19148936170212766,
+      "comparable_coverage": 0.0,
+      "q25": null,
+      "median": null,
+      "q75": null
+    }
+  },
+  "notes": {
+    "original": "Engineer, Texas",
+    "exchanges": [
+      {
+        "questions": [
+          "What specific type of engineer are you looking for, such as Software, Mechanical, or Civil?"
+        ],
+        "answer": "Mechanical engineer in Houston, Texas."
+      }
+    ],
+    "assumptions": [
+      "One Adzuna sample of advertisements. Candidate supply and actual vacancies are unobserved.",
+      "Skills reflect available snippets. An omitted mention may appear in the full description.",
+      "Pay uses a single currency and period. No imputation, currency conversion or annualisation."
+    ],
+    "searches": [
+      {
+        "query": {
+          "title": "Mechanical Engineer",
+          "location": "Houston",
+          "geography": "locality",
+          "country": "us",
+          "days": 30
+        },
+        "round": 1,
+        "page": 1,
+        "matches": 601,
+        "retrieved": 50,
+        "valid": 50,
+        "added": 50,
+        "error": null
+      }
+    ],
+    "warnings": [
+      "Excluded advertisements older than the approved search window.",
+      "Further fetching was declined. Results use only the approved pages.",
+      "Remote advertisements without clear evidence of the requested locality were marked uncertain.",
+      "The sample contains 0 comparable pay observations. Five are required to suggest a band.",
+      "1 analysed posting had uncertain relevance."
+    ],
+    "unique": 50,
+    "analysed": 50
+  },
+  "source": "The Adzuna API",
+  "source_url": "https://www.adzuna.co.uk/"
+}

@@ -1,8 +1,8 @@
 # Assessment verification and handoff
 
-The five-page assessment was reviewed, including its reference graph, rubric and delivery instructions. The following checks were performed on Windows with Python 3.13. The public repository, recording link and provider-backed samples remain submission steps until explicitly completed.
+The following checks were performed on Windows with Python 3.13. Both samples were generated from live Gemini and Adzuna calls. The repository and recordings are local.
 
-The initial fresh installation passed 84 tests. The subsequent offline quota suite brought the total to 91 passing tests. Gemini successfully interpreted the clear request and issued a validated tool call for Bengaluru. One approved Bengaluru request returned 50 valid records and 49 unique advertisements. All 49 were analysed. The clear sample passed JSON, Markdown and Streamlit rendering checks. Houston is paused for independent approval.
+The initial clean installation passed 84 tests. The expanded offline suite passed 92. Each live search used one approved Adzuna page. Bengaluru returned 50 valid rows, 49 unique and relevant. Houston returned 50 unique ads, 47 relevant after checking scope. One ad listed other cities, one exceeded the time window and one remote role had uncertain locality. Both reports passed JSON, Markdown and Streamlit rendering checks. The final scope and presentation checks reused the saved extractions.
 
 | Requirement | Implementation | Verification and remaining limits |
 | --- | --- | --- |
@@ -19,16 +19,17 @@ The initial fresh installation passed 84 tests. The subsequent offline quota sui
 | Provider and model failures | `scout/provider.py`, graph failure routes | HTTP 401/403/410/429/500, timeouts, malformed pages, long Retry-After, partial provider success, missing batch results, all batches failing and model repair exhaustion exercised offline. |
 | UI and exports | `app.py`, `scout/ui.py`, `tests/browser_check.py` | Production landing opened in Chrome. Labelled synthetic browser harness exercised clear and ambiguous flows, review, resume, results, missing pay, sparse results, provider outage, both downloads and starting over. Inspected 1366×900 and 390×844 layouts. |
 | Reproducible setup | `requirements.lock`, `.github/workflows/ci.yml` | A second empty virtual environment installed from the lock. Dependency checks, compilation, lint, formatting and offline tests passed locally. Hosted Linux CI awaits a push. |
-| Deliverables | README, architecture write-up, demo script, live sample generator | Local Git repository prepared. The clear sample is complete. Houston retrieval is pending. The user records their spoken walkthrough and authorizes external delivery. |
+| Deliverables | README, architecture write-up, demo script, live sample generator | Both sample directories include the actual exchange and both report formats. The user records their spoken walkthrough and authorizes external delivery. |
 
 ## Submission checklist
 
 - [x] Review the graph, code, one-page write-up and local setup instructions.
 - [x] Run the offline tests, lint and browser checks.
-- [ ] Configure the two services and run `python -m scout.samples --case all`. Inspect the clear run and the actual clarification exchange.
-- [ ] Review both JSON/Markdown pairs, their pay coverage, traceable counts, attribution and applicable publication permission.
+- [x] Verify both service integrations, the clear run and the actual clarification exchange.
+- [x] Review both JSON/Markdown pairs, pay coverage, evidence references and attribution.
+- [ ] Confirm publication permission for the intended use of the sample reports.
 - [ ] Record a two-to-three-minute walkthrough in your own voice using `docs/demo_script.md`.
-- [ ] Authorize publication, commit approved samples, publish the repository and verify that a fresh clone works. Keep the confidential assessment, credentials, local checkpoints and personal preparation outside the public tree.
+- [ ] Authorize publication, publish the repository and verify that a fresh clone works. Keep the confidential assessment, credentials, local checkpoints and personal preparation outside the public tree.
 - [ ] Share the public repository link, the link to `docs/architecture.md` and the walkthrough link within three days of receiving the assessment. A deployment link is optional.
 
 Long-term cross-run preference memory and public hosting are deferred. The local UI and SQLite model are designed for a single server process.

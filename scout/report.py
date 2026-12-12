@@ -137,7 +137,9 @@ def make_brief(state, brain):
     if k < 5:
         warnings.append(rec.salary_reason)
     if m.unknown:
-        warnings.append(f"{m.unknown} analysed postings had uncertain relevance.")
+        warnings.append(
+            f"{m.unknown} analysed {'posting' if m.unknown == 1 else 'postings'} had uncertain relevance."
+        )
     notes = RunNotes(
         original=state["original"],
         exchanges=state["exchanges"],

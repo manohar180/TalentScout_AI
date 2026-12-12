@@ -24,7 +24,7 @@ class ScenarioJobs(Jobs):
         if query.title == "Provider failure":
             raise ProviderError("Adzuna is unavailable (HTTP 503).")
         if query.title == "Sparse request":
-            return Jobs([row(1)]).page(query, page, size)
+            return Jobs([row(1, created=datetime.now(UTC).isoformat())]).page(query, page, size)
         return super().page(query, page, size)
 
 

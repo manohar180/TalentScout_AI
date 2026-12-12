@@ -187,3 +187,17 @@ def test_dominant_employer_and_pay_coverage_are_visible():
 def test_observed_generic_title_cannot_replace_requested_specialty():
     runner, _, _ = fixture_runner([row(1, title="Coordinator")], target=1)
     assert begin(runner).values["brief"]["recommendation"]["title"] == "Care coordinator"
+
+
+def test_scope_rechecked_after_broadening():
+    rows = [
+        row(1),
+        row(2, created="2026-04-01T11:59:59Z"),
+        row(3, title="Remote coordinator", location={"display_name": "Other town"}),
+    ]
+    runner, _, _ = fixture_runner(rows, rounds=1)
+    first = begin(runner).values["brief"]["metrics"]
+    assert first["relevant_ids"] == ["ad-us-1"] and first["unknown"] == 1
+    runner, _, _ = fixture_runner(rows)
+    extended = begin(runner).values["brief"]["metrics"]
+    assert extended["relevant_ids"] == ["ad-us-1", "ad-us-2"]

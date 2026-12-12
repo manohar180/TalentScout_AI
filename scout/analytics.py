@@ -3,7 +3,7 @@
 import re
 from collections import defaultdict
 from collections.abc import Collection
-from datetime import datetime
+from datetime import datetime, timedelta
 from math import ceil, floor
 
 from .schema import CompensationMetrics, JobPosting, MarketMetrics, PostingAnalysis, SkillEvidence
@@ -22,6 +22,37 @@ ALIASES = {
 
 def folded(text: str) -> str:
     return " ".join(text.casefold().split())
+
+
+def scoped_analyses(state: dict) -> tuple[dict, list[str]]:
+    """Recheck scope against the latest approved window, including earlier pages."""
+    cutoff = datetime.fromisoformat(state["as_of"]) - timedelta(
+        days=max(log["query"]["days"] for log in state["logs"] if not log["error"])
+    )
+    request = state["request"]
+    location = folded(request["location"]).split(",")[0]
+    results = dict(state["analyses"])
+    warnings = set()
+    for pid, analysis in results.items():
+        if analysis["relevance"] != "relevant":
+            continue
+        p = state["postings"][pid]
+        if p["created"] and datetime.fromisoformat(p["created"]) < cutoff:
+            reason = "Excluded advertisements older than the approved search window."
+            relevance = "irrelevant"
+        elif (
+            request["geography"] == "locality"
+            and re.search(r"\bremote\b", folded(p["title"]))
+            and location not in folded(p["location"] + " " + p["description"])
+            and not any("remote" in folded(c) for c in request["constraints"])
+        ):
+            reason = "Remote advertisements without clear evidence of the requested locality were marked uncertain."
+            relevance = "unknown"
+        else:
+            continue
+        results[pid] = {**analysis, "relevance": relevance, "reason": reason}
+        warnings.add(reason)
+    return results, sorted(warnings)
 
 
 def verified_skills(skills: list[SkillEvidence], description: str) -> list[SkillEvidence]:

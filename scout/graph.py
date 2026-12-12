@@ -9,7 +9,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 from pydantic import ValidationError
 
-from .analytics import aggregate, folded
+from .analytics import aggregate, folded, scoped_analyses
 from .config import COUNTRIES, Limits
 from .model import batches, extract
 from .normalise import identities, normalise
@@ -323,7 +323,8 @@ def build_graph(brain, provider, checkpointer, limits=None):
         return {"analyses": outputs, "warnings": issues}
 
     def assess(s: State):
-        return {"relevant_count": sum(a["relevance"] == "relevant" for a in s["analyses"].values())}
+        scoped, _ = scoped_analyses(s)
+        return {"relevant_count": sum(a["relevance"] == "relevant" for a in scoped.values())}
 
     def after_analysis(s: State):
         relevant = s["relevant_count"]
@@ -347,7 +348,8 @@ def build_graph(brain, provider, checkpointer, limits=None):
         return "aggregate"
 
     def measure(s):
-        m = aggregate(s["postings"], s["analyses"], s["as_of"], s["request"].get("currency"))
+        scoped, warnings = scoped_analyses(s)
+        m = aggregate(s["postings"], scoped, s["as_of"], s["request"].get("currency"))
         if not m.relevant_ids:
             if s["postings"] and (len(s["postings"]) > m.analysed or m.unknown):
                 return fail(
@@ -369,7 +371,6 @@ def build_graph(brain, provider, checkpointer, limits=None):
             return fail(
                 s, "no_results", "The completed searches yielded no confirmed relevant postings."
             )
-        warnings = []
         if len(m.relevant_ids) < s["plan"]["target"]:
             if len(s["logs"]) >= limits.pages:
                 warnings.append(

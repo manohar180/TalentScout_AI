@@ -1,6 +1,6 @@
 # Walkthrough · about 2 minutes 35 seconds
 
-Use the real local app with configured keys. Have one genuine completed report open in a second tab so network latency does not consume the recording. Keep credential files and browser recovery details off screen.
+Open the saved Houston report and the README in separate tabs. To conserve quota, show the live clarification, plan and proposed Adzuna query, then cancel at the request confirmation and switch to the saved report. Explain that it comes from a previous approved run. Keep credentials and browser recovery details off screen.
 
 | Time | Screen action | Suggested explanation |
 | --- | --- | --- |

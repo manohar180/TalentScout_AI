@@ -129,10 +129,10 @@ The outlook estimates demand-side competition in this sample. Below 30 relevant 
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\ruff.exe check .
 .\.venv\Scripts\ruff.exe format --check .
-.\.venv\Scripts\python.exe -m scout.samples --case all
+.\.venv\Scripts\python.exe -m scout.samples --case all --output .local/new-samples
 ```
 
-The first three commands are offline. The sample command uses your keys and consumes API quota. It writes each successful case into `samples/<case>/` as `request.md`, `brief.md` and `brief.json`. Run a single case with `--case clear_request` or `--case ambiguous_request`. Existing case folders are protected. Use `--output` to choose a fresh destination.
+The first three commands are offline. Browse the [two completed live samples](samples/README.md) without spending quota. The sample command uses your keys and writes each successful case into `.local/new-samples/<case>/` as `request.md`, `brief.md` and `brief.json`. Run a single case with `--case clear_request` or `--case ambiguous_request`. Existing case folders are protected. Use `--output` to choose a fresh destination.
 
 Offline tests use synthetic records, actual LangGraph interrupts, SQLite reopen, an HTTP test transport and a hand-calculated reference dataset. The optional browser check uses installed Google Chrome and an additional `playwright` Python package. Run the production app on port 8501 and `python -m streamlit run tests/ui_fixture.py --server.port 8512` in a second terminal, then run `python -m tests.browser_check`. The fixture is labelled in the interface.
 

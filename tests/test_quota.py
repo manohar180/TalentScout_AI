@@ -15,7 +15,7 @@ def guarded(tmp_path, code=200):
 
     def handle(request):
         calls.append(request.url.path)
-        return httpx.Response(code, json={"count": 10, "results": [row(1)]})
+        return httpx.Response(code, json={"count": 10, "results": [row(1, created=None)]})
 
     usage = Usage(tmp_path / "quota.sqlite", codex=True)
     provider = Adzuna("fake", "fake", httpx.MockTransport(handle), usage=usage)

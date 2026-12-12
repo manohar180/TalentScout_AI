@@ -2,7 +2,6 @@
 
 import argparse
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from .graph import start_state
@@ -63,13 +62,19 @@ def export(state, dest):
     if not b.notes.exchanges:
         lines.append("The request proceeded without clarification.")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=dest.parent) as staging:
-        output = Path(staging) / "case"
-        output.mkdir()
+    # Stage beside the destination to inherit its normal Windows/OneDrive permissions.
+    output = dest.parent / f".{dest.name}-{uuid4().hex}.pending"
+    output.mkdir()
+    try:
         (output / "brief.json").write_text(b.model_dump_json(indent=2), encoding="utf-8")
         (output / "brief.md").write_text(markdown(b), encoding="utf-8")
         (output / "request.md").write_text("\n\n".join(lines) + "\n", encoding="utf-8")
         output.rename(dest)
+    finally:
+        if output.exists():
+            for name in ("brief.json", "brief.md", "request.md"):
+                (output / name).unlink(missing_ok=True)
+            output.rmdir()
 
 
 def main():

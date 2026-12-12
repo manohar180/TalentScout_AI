@@ -1,9 +1,11 @@
 # Live sample runs
 
-Generate the clear and ambiguous examples from the repository root with configured Gemini and Adzuna credentials.
+The [Bengaluru brief](clear_request/brief.md) proceeded without clarification. The [Houston brief](ambiguous_request/brief.md) followed a [clarification exchange](ambiguous_request/request.md). Each used one live Adzuna page. Both reports withhold a salary band because the advertised amounts lacked sufficient comparable evidence.
+
+To generate fresh examples in a new directory, run the command below with configured Gemini and Adzuna credentials.
 
 ```bash
-python -m scout.samples --case all
+python -m scout.samples --case all --output .local/new-samples
 ```
 
 The default quota mode shows the proposed query before each page. Type YES only for the specific request you approve. Press Enter on a later page to finish from the evidence already collected.
