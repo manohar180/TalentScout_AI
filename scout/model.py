@@ -98,7 +98,7 @@ class Gemini:
         prompt = (
             "Classify every posting against the hiring request, including location and all hard "
             "constraints. Use unknown where evidence is insufficient. Return its exact opaque ID. "
-            "Allow seniority prefixes unless a level is specified. A narrower speciality needs evidence of core work. Keep uncertain when duties or hard constraints cannot be established. Judge core occupation, specialty, seniority and duties, never isolated keywords, "
+            "Allow seniority prefixes unless a level is specified. A narrower speciality needs evidence of core work. An exact occupation and verified locality suffice with sparse duties if hard constraints are met and there is no conflict. Bangalore and Bengaluru are the same city. Normalise Jr./Sr. and reordered levels. A numbered level needs evidence of seniority. Keep unresolved constraints uncertain. Judge core occupation, specialty, seniority and duties, never isolated keywords, "
             "tools or a mention of the target role as a collaborator. Mark conflicting duties or "
             "constraints irrelevant. Use relevant with match direct for the requested title, "
             "or match equivalent for different wording. When the title contains every role word with extra wording, one verbatim duty excerpt of four or more words can suffice. Otherwise require two distinct description "

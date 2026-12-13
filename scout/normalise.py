@@ -69,7 +69,7 @@ CURRENCY = (
 PAY = re.compile(
     rf"(?<![\w.,])(?P<currency>{CURRENCY})?\s*(?P<lo>{AMOUNT})\s*(?P<a>k\b|lakhs?\b)?"
     rf"(?:\s*(?:[-–—]|to)\s*(?P<second>{CURRENCY})?\s*(?P<hi>{AMOUNT})\s*(?P<b>k\b|lakhs?\b)?)?"
-    r"\s*(?:(?:per\s+|/\s*|an?\s+)(?P<period>year|annum|month|week|day|hour|hr|mo|yr)|(?P<unit>LPA|annually|annual|yearly|monthly|hourly))?(?!\w|,\d|\.\d)",
+    r"\s*(?:(?:per\s+|/\s*|an?\s+)(?P<period>year|annum|month|week|day|hour|hr|mo|yr)|(?P<unit>LPA|annually|annual|yearly|monthly|hourly|p\.\s*a\.?))?(?!\w|,\d|\.\d)",
     re.I,
 )
 PERIODS = {
@@ -120,6 +120,18 @@ def salary(raw, description, country):
         after = description[m.end() :].lstrip()
         label = re.search(r"\b(?:salary|base pay|compensation|pay rate|pay|wage)\b", before, re.I)
         unit = (m["period"] or m["unit"] or "").lower()
+        if unit.startswith("p."):
+            unit = "year"
+        prefix = re.search(
+            r"\b(annual|yearly|monthly|hourly)\s+(?:base\s+)?(?:salary|pay|wage|compensation)\s*[:=-]?\s*$",
+            before,
+            re.I,
+        )
+        if prefix:
+            period = PERIODS[prefix[1].lower()]
+            if unit and PERIODS.get(unit, unit) != period:
+                return {**values, "disclosed": True, "pay_issue": "Conflicting pay periods"}
+            unit = unit or period
         if (
             label
             and not m["currency"]

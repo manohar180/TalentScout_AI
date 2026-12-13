@@ -246,6 +246,7 @@ class MarketMetrics(Model):
     age_groups: dict[str, list[str]]
     employers: dict[str, list[str]]
     description_ids: list[str]
+    title_skills: dict[str, list[str]] = Field(default_factory=dict)
     skill_evidence: dict[str, dict[str, str]] = Field(default_factory=dict)
     skills: dict[str, list[str]]
     qualifications: dict[str, list[str]] = Field(default_factory=dict)
@@ -319,6 +320,7 @@ class MarketBrief(Model):
             *self.metrics.age_groups.values(),
             *self.metrics.employers.values(),
             *self.metrics.skills.values(),
+            *self.metrics.title_skills.values(),
             *self.metrics.qualifications.values(),
             pay.predicted_ids,
             pay.unknown_prediction_ids,

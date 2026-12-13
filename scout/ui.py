@@ -4,7 +4,7 @@ from html import escape as safe
 import streamlit as st
 from streamlit.web.server.starlette.starlette_app_utils import decode_xsrf_token_string
 
-from .analytics import advertised_pay
+from .analytics import advertised_pay, scoped_analyses
 from .graph import start_state
 from .normalise import LOCAL_CURRENCY
 from .pay import pay_label
@@ -87,6 +87,7 @@ def evidence(b, postings, analyses):
     choices = {i.finding: i.ids for i in b.insights if i.ids}
     for category, groups in [
         ("Skill", m.skills),
+        ("Title only", m.title_skills),
         ("Employer", m.employers),
         ("Requirement", m.qualifications),
         ("Pay", m.compensation.exclusions),
@@ -320,8 +321,12 @@ def results(b: MarketBrief, postings: dict, analyses: dict, *, saved=None):
         if r.salary_band:
             st.write("**Suggested band** · " + p.display["band"].replace("$", r"\$"))
         st.write(r.salary_reason)
+        if len(p.disclosed_ids) > len(p.observations):
+            st.caption(
+                "Some disclosures have no usable original figures in the saved evidence. Check the source ads before setting pay."
+            )
         if p.observations:
-            st.write("**Original advertised amounts**")
+            st.write("**Reported salary figures**")
             for obs in p.observations.values():
                 st.text(f"{obs.employer or 'Employer unavailable'} · {obs.display}")
         if p.exclusions:
@@ -352,6 +357,12 @@ def results(b: MarketBrief, postings: dict, analyses: dict, *, saved=None):
                 st.session_state[key] = not show
                 st.rerun()
         ranks(m.skills, d, len(m.skills) if show else 10)
+        if m.title_skills:
+            st.write("**Technology mentioned only in titles**")
+            st.caption(
+                f"Share of {n} relevant postings. Excludes mentions already counted in the description."
+            )
+            ranks(m.title_skills, n, len(m.title_skills))
         for label, prefixes in [
             ("Qualifications and experience", ("Education", "Experience")),
             ("Licences and certifications", ("Licence", "Certification")),
@@ -388,6 +399,21 @@ def results(b: MarketBrief, postings: dict, analyses: dict, *, saved=None):
             st.caption(
                 f"{notes.model_analysed} reviewed by the model · {len(notes.deterministic_ids)} verified by rules only"
             )
+        if analyses:
+            from collections import Counter
+
+            with st.expander("Why postings were excluded or uncertain"):
+                reasons = Counter(
+                    (a["relevance"], a["reason"])
+                    for a in analyses.values()
+                    if a["relevance"] != "relevant"
+                )
+                if not reasons:
+                    st.caption("All analysed postings were relevant.")
+                for (label, reason), count in reasons.most_common():
+                    st.text(
+                        f"{'Uncertain' if label == 'unknown' else 'Excluded'} · {count} · {reason}"
+                    )
         st.write("**Posting age**")
         ranks(m.age_groups, n)
         st.write("**Original request**")
@@ -511,8 +537,28 @@ def screen(runner=None, fixture_label=None):
     owner = cookie.hex() if cookie else st.session_state.setdefault("owner", secrets.token_hex(32))
     locator = st.query_params.get("research", "")
     run = browser_thread(locator, owner)
-    snapshot = runner.snapshot(run) if runner and run else None
+    try:
+        snapshot = runner.snapshot(run) if runner and run else None
+    except Exception:
+        snapshot = None
     state = snapshot.values if snapshot else {}
+    if state:
+        st.session_state.review_plan = state.get("review", False)
+    if locator and not state:
+        st.query_params.pop("research", None)
+        st.session_state.pop("intake_token", None)
+        st.warning(
+            "This research could not be restored in this browser. Review the request and try again."
+        )
+    if state and snapshot.next and not snapshot.interrupts:
+        st.warning(
+            "The last run stopped before completion. Review the search before starting again."
+        )
+        st.button("Edit search", on_click=reset, args=(state.get("original", ""),))
+        st.button("Start new research", on_click=reset)
+        return
+
+    progress_area = st.empty()
 
     def execute(run_id, **args):
         try:
@@ -524,14 +570,21 @@ def screen(runner=None, fixture_label=None):
             }.get(args.get("reply", {}).get("action"), "Understanding your hiring request")
             if args.get("retry_checkpoint"):
                 phase = "Retrying analysis of saved postings"
-            with st.status(phase, expanded=True) as status:
+            with progress_area.status(phase, expanded=True) as status:
                 result = runner.run(run_id, event=progress, **args)
+                if not result.values:
+                    raise ValueError("No saved run")
                 status.update(
                     label="Waiting for your input" if result.interrupts else "Research updated",
                     state="complete",
                 )
         except Exception:
-            st.error("The local research session was interrupted. Start a fresh search to retry.")
+            if "initial" in args:
+                st.query_params.pop("research", None)
+                st.session_state.pop("intake_token", None)
+                st.session_state.start_error = True
+                st.rerun()
+            st.error("Research was interrupted. Retry the current step or edit the search.")
             return
         st.rerun()
 
@@ -546,6 +599,10 @@ def screen(runner=None, fixture_label=None):
             """<div class="intro"><h2>Understand your hiring market</h2><p>Explore hiring demand, advertised salaries and the skills employers are looking for.</p></div>"""
         )
         capped = limit is not None and st.session_state.get("new_runs", 0) >= limit
+        if st.session_state.pop("start_error", False):
+            st.error(
+                "Research could not start. Your request is saved here. Select Research market to retry."
+            )
         form_token = st.session_state.setdefault("intake_token", secrets.token_hex(16))
         with st.form("intake"):
             request = st.text_area(
@@ -558,11 +615,16 @@ def screen(runner=None, fixture_label=None):
             with st.container(horizontal=True, vertical_alignment="center"):
                 submitted = st.form_submit_button(
                     "Research market",
+                    key=f"research_{form_token}",
                     type="primary",
                     icon=":material/search:",
                     disabled=bool(missing) or capped,
                 )
-                st.checkbox("Review search plan before fetching", key="review")
+                st.checkbox(
+                    "Review search plan before fetching",
+                    key="review",
+                    value=st.session_state.get("review_plan", False),
+                )
                 st.form_submit_button("Clear input", on_click=reset, type="tertiary")
         with st.container(horizontal=True, vertical_alignment="center", gap="small"):
             st.caption("Try a search")
@@ -602,6 +664,7 @@ def screen(runner=None, fixture_label=None):
             if not request.strip():
                 st.warning("Enter a role and location to begin.")
             elif admit_run(st.session_state, form_token, limit):
+                st.session_state.review_plan = st.session_state.review
                 locator = secrets.token_hex(16)
                 st.query_params["research"] = locator
                 execute(
@@ -611,6 +674,9 @@ def screen(runner=None, fixture_label=None):
                         "preferred_currency": preferred,
                     },
                 )
+            else:
+                st.info("This request was already submitted. Review the request before retrying.")
+                st.session_state.pop("intake_token", None)
         previews(reports)
         return
 
@@ -632,7 +698,7 @@ def screen(runner=None, fixture_label=None):
             )
             if state["logs"]:
                 st.write(
-                    f"{data['relevant']} relevant ads so far. The target is {state['plan']['target']}. Another {'page' if data['page'] > 1 else 'broader search'} could increase coverage."
+                    f"{data['relevant']} relevant ads from {len(state['postings'])} unique postings so far. The target is {state['plan']['target']}. Another {'page' if data['page'] > 1 else 'broader search'} could increase coverage."
                 )
             st.caption("This uses one call even if the request fails. Automatic retries are off.")
             if enough:
@@ -733,7 +799,9 @@ def screen(runner=None, fixture_label=None):
                         ),
                     }
                 )
-            results(brief, state["postings"], {**state["analyses"], **state.get("limited", {})})
+
+            scoped, _ = scoped_analyses(state)
+            results(brief, state["postings"], {**scoped, **state.get("limited", {})})
         else:
             error = state["logs"][-1].get("error") if state["logs"] else ""
             heading = {

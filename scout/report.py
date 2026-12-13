@@ -27,18 +27,23 @@ def outlook(metrics, quality):
     known = sum(map(len, metrics.employers.values()))
     dated = n - len(metrics.age_groups["Unknown or future"])
     confidence = strength(n, min(quality, known / max(1, n), dated / max(1, n)))
-    if n < 30 or confidence == "Low":
+    if confidence == "Low":
         return HiringOutlook(
             category="Competitive",
             confidence="Low",
-            reason="Provisional planning assumption — insufficient evidence to assess actual hiring difficulty.",
+            reason=f"Provisional outlook. {n} relevant ads across {employers} named employers, {recent} posted in the last week. "
+            + (
+                "Fewer than 15 ads support this estimate."
+                if n < 15
+                else f"Limited coverage of employers ({known}/{n}), dates ({dated}/{n}) or resolved classifications limits confidence."
+            ),
         )
-    if employers >= 15 and recent / n >= 0.5:
+    if n >= 30 and employers >= 15 and recent / n >= 0.5:
         category, reason = (
             "Hard to fill",
             f"{employers} employers are advertising and {recent} of {n} relevant ads appeared in the last week.",
         )
-    elif employers <= 5 and recent / n <= 0.2:
+    elif n >= 30 and employers <= 5 and recent / n <= 0.2:
         category, reason = (
             "Favourable",
             f"Observed advertiser competition is concentrated among {employers} employers, with {recent} of {n} ads posted in the last week.",
@@ -46,7 +51,7 @@ def outlook(metrics, quality):
     else:
         category, reason = (
             "Competitive",
-            f"The sample spans {employers} employers with {recent} of {n} relevant ads posted in the last week.",
+            f"{employers} named employers and {recent} recent ads out of {n} suggest competition. Candidate supply is unknown.",
         )
     return HiringOutlook(category=category, reason=reason, confidence=confidence)
 
@@ -69,6 +74,7 @@ def make_brief(state, brain):
         )
     known_employers = sum(map(len, m.employers.values()))
     if known_employers >= 15 and max(map(len, m.employers.values())) > known_employers / 2:
+        quality = min(quality, 0.84)
         warnings.append("One named employer supplied over half of the employer-attributed sample.")
     if any(log["round"] > 1 or log["error"] for log in state["logs"]):
         quality = min(quality, 0.84)
@@ -76,8 +82,9 @@ def make_brief(state, brain):
         any(log["matches"] and log["matches"] > log["retrieved"] for log in state["logs"])
         and len(state["logs"]) == 1
     ):
+        quality = min(quality, 0.84)
         warnings.append("Only the first page of available advertisements was reviewed.")
-    if warnings or len({log["query"]["days"] for log in state["logs"]}) > 1:
+    if len({log["query"]["days"] for log in state["logs"]}) > 1:
         quality = min(quality, 0.84)
     pay = m.compensation
     candidates = {}
@@ -348,7 +355,7 @@ def markdown(b: MarketBrief) -> str:
     if p.currency_note:
         lines.append(p.currency_note)
     if p.observations:
-        lines.append("### Advertised amounts")
+        lines.append("### Reported salary figures")
         lines.append(
             "\n".join(
                 f"- {escape(obs.employer or 'Employer unavailable')} · {obs.display}"
@@ -388,6 +395,17 @@ def markdown(b: MarketBrief) -> str:
                 for k, v in m.skills.items()
             )
             or "No verified mentions.",
+            *(
+                [
+                    "## Technology mentioned only in titles",
+                    "\n".join(
+                        f"- {escape(k)} · {len(v)}/{len(m.relevant_ids)} relevant postings"
+                        for k, v in m.title_skills.items()
+                    ),
+                ]
+                if m.title_skills
+                else []
+            ),
             "## Additional requirements",
             "\n".join(
                 f"- {escape(k)} · {len(v)}/{len(m.description_ids)} descriptions"
@@ -428,7 +446,7 @@ def markdown(b: MarketBrief) -> str:
     lines.extend(
         [
             *map(escape, b.notes.assumptions),
-            *map(escape, b.notes.warnings),
+            *(escape(w) for w in b.notes.warnings if w != r.salary_reason),
             "Posting references are available in the JSON export.",
         ]
     )

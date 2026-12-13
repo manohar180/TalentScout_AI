@@ -66,4 +66,17 @@ def fixture():
     return fixture_runner(brain=ScenarioBrain(), jobs=ScenarioJobs(rows), target=8, rounds=1)[0]
 
 
-screen(fixture(), fixture_label="Synthetic browser-test fixture")
+class DemoRunner:
+    def __getattr__(self, name):
+        return getattr(fixture(), name)
+
+    def run(self, *args, **kwargs):
+        if (kwargs.get("initial") or {}).get(
+            "original"
+        ) == "Retry start" and not st.session_state.get("simulated_failure"):
+            st.session_state.simulated_failure = True
+            raise RuntimeError("Simulated interruption before checkpoint")
+        return fixture().run(*args, **kwargs)
+
+
+screen(DemoRunner(), fixture_label="Synthetic browser-test fixture")

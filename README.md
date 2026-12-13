@@ -103,7 +103,7 @@ SQLite checkpoints save each thread. A matching interrupt ID resumes clarificati
 
 ## Reading a brief
 
-Open **Evidence** to trace findings during a research session. **Research details** records the search scope, expansions and exclusions. An optional remembered currency follows compatible searches in this browser. Clear it in Search preferences.
+Open **Evidence** to trace findings during a research session. The **Skills** section separates descriptions from technology mentioned only in titles. If a search fails to start, the request stays editable for a retry. **Research details** records the search scope, expansions and exclusions. An optional remembered currency follows compatible searches in this browser. Clear it in Search preferences.
 
 Compensation counts each relevant advertisement once. Disclosed amounts without periods remain visible when retained. Predictions stay out. Comparable ranges contribute one midpoint in the same currency, period and working-hours group. Monthly amounts are multiplied by 12. There is no foreign exchange conversion. The interface shows the mean and interpolated quartiles from three observations. Five allow a suggested middle-half band. Check coverage before relying on it.
 

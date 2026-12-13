@@ -106,6 +106,8 @@ def options(s: State, limits: Limits) -> list[SearchQuery]:
     seen = {(folded(log["query"]["title"]), log["query"]["days"]) for log in s["logs"]}
     days = plan["days"]
     titles = plan["titles"]
+    if not seen:
+        titles = titles[:1]
     if s["round"] >= 3 or all((folded(t), days) in seen for t in titles):
         days = min(limits.extended_days, req.get("max_age_days") or limits.extended_days)
     return [

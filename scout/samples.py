@@ -139,7 +139,9 @@ def reprocess(case, dest, folder=ROOT / ".local"):
     req = state["request"]
     for p in state["postings"].values():
         parsed = salary({"salary_is_predicted": p["predicted"]}, p["description"], req["country"])
-        if parsed.get("period") and (
+        if parsed.get("pay_low") and not p.get("pay_low") and not p.get("period"):
+            p.update(parsed)
+        elif parsed.get("period") and (
             not p.get("period") or parsed.get("pay_excerpt") == p.get("pay_excerpt")
         ):
             p.update(parsed)

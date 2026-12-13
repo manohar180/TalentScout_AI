@@ -16,38 +16,29 @@ from .schema import (
 )
 
 ALIASES = {
-    **{
-        x.casefold(): x
-        for x in (
-            "JavaScript",
-            "AWS",
-            "GCP",
-            "React Native",
-            "React",
-            "Java",
-            "SQL",
-            "NoSQL",
-            "C",
-            "C++",
-            "C#",
-            "Python",
-        )
-    },
+    "nosql": "NoSQL",
     "js": "JavaScript",
+    "nodejs": "Node.js",
+    "reactjs": "React",
+    "react.js": "React",
+    "k8s": "Kubernetes",
+    "springboot": "Spring Boot",
+    "spring boot": "Spring Boot",
+    "powerbi": "Power BI",
+    "ci-cd": "CI/CD",
+    "ci/cd": "CI/CD",
+    **{name: "REST API" for name in ("rest api", "rest apis", "restful api", "restful apis")},
     "amazon web services": "AWS",
     "google cloud platform": "GCP",
     "postgres": "PostgreSQL",
-    "postgresql": "PostgreSQL",
     "ms excel": "Microsoft Excel",
-    "microsoft excel": "Microsoft Excel",
-    "cpr": "CPR",
     "cardiopulmonary resuscitation": "CPR",
     "cdl-a": "Class A CDL",
     "class a cdl": "Class A CDL",
 }
 
 
-KNOWN = """SQL|PostgreSQL|MySQL|Python|R|Go|Microsoft Excel|Power BI|Tableau|Looker|Microsoft Power Query|DAX|Java|JavaScript|TypeScript|React Native|React|Node.js|C++|C#|C|AWS|Azure|GCP|Docker|Kubernetes|Git|Apache Spark|PySpark|Apache Airflow|dbt|AutoCAD|SolidWorks|CATIA|GD&T|HVAC|MATLAB|CAD|Finite Element Analysis|Revit|ANSYS|CPR|Patient assessment|Financial reporting|Account reconciliation|Salesforce|Inventory management|Route planning""".split(
+KNOWN = """SQL|PostgreSQL|MySQL|Python|R|Go|Microsoft Excel|Power BI|Tableau|Looker|Microsoft Power Query|DAX|Java|JavaScript|TypeScript|React Native|React|Node.js|C++|C#|C|AWS|Azure|GCP|Docker|Kubernetes|Git|Apache Spark|PySpark|Apache Airflow|dbt|AutoCAD|SolidWorks|CATIA|GD&T|HVAC|MATLAB|CAD|Finite Element Analysis|Revit|ANSYS|CPR|Patient assessment|Financial reporting|Account reconciliation|Salesforce|Inventory management|Route planning|Patient care|Medication administration|Triage|Budgeting|Financial modelling|Forecasting|Quality control|Supply chain management|Dispatching""".split(
     "|"
 )
 ALIASES.update({k.casefold(): k for k in KNOWN})
@@ -66,6 +57,27 @@ ALIASES.update(
         "data analysis": "Data Analysis",
     }
 )
+TITLE_TECH = {
+    "SQL",
+    "PostgreSQL",
+    "MySQL",
+    "Java",
+    "JavaScript",
+    "Python",
+    "React",
+    "Node.js",
+    "AWS",
+    "Kubernetes",
+    "Power BI",
+    "Spring Boot",
+    "C++",
+    "C#",
+    "AutoCAD",
+    "SolidWorks",
+    "Revit",
+    "Tableau",
+    "Azure",
+}
 LEXICON = re.compile(
     r"(?<![\w+#])(?:"
     + "|".join(
@@ -82,9 +94,82 @@ def folded(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
+def canonical(text):
+    return re.sub(r"\bbangalore\b", "bengaluru", folded(text))
+
+
+def occupation(title):
+    title = re.sub(r"\bsr\b\.?", "senior", folded(title))
+    title = re.sub(r"\bjr\b\.?", "junior", title)
+    title = re.sub(r"\bsoftware developer\b", "software engineer", title)
+    title = re.sub(r"[\s,–—-]+", " ", title).strip()
+    return re.sub(r"^(.+) (senior|junior)$", r"\2 \1", title)
+
+
+def local_title_match(request, p, reason):
+    """Recover only a missing-duty decision with independently verified scope."""
+    if request.get("constraints") or request.get("geography") != "locality":
+        return False
+    role, title = occupation(request["role"]), occupation(p["title"])
+    city = canonical(request["location"].split(",")[0])
+    return (
+        bool(city)
+        and city in {canonical(x) for x in p["location"].split(",")}
+        and (
+            title == role
+            or title in {"senior " + role, "junior " + role}
+            and not role.startswith(("senior ", "junior "))
+        )
+        and not re.search(
+            r"\b(remote|relocation|internship|work from home)\b", p["description"], re.I
+        )
+        and re.search(
+            r"dut(y|ies)|description|snippet|company (overview|information)|responsibilities",
+            reason,
+            re.I,
+        )
+        and not re.search(
+            r"conflict|mismatch|different (?:occupation|role|city)|contradict|seniority|duplicate|unrelated|out of scope|inconsistent",
+            reason,
+            re.I,
+        )
+    )
+
+
 def verify_match(a: PostingAnalysis, role: str, row: dict) -> PostingAnalysis:
     if a.relevance != "relevant":
         return a.model_copy(update={"match": None, "evidence": []})
+    target, title = occupation(role), occupation(row["title"])
+    level = re.match(r"(senior|junior|principal|staff|lead)\b", target)
+    if (
+        level
+        and re.search(r"\b(junior|senior|intern|entry level|principal|staff|lead)\b", title)
+        and level[1] not in title.split()
+    ):
+        return a.model_copy(
+            update=dict(
+                relevance="irrelevant",
+                match=None,
+                evidence=[],
+                reason="Conflicting seniority in title.",
+            )
+        )
+    if (
+        level
+        and re.search(r"\b[ivx]+\b$", title)
+        and level[1] not in title.split()
+        and not re.search(rf"\b{level[1]}\b", row["description"], re.I)
+    ):
+        return a.model_copy(
+            update=dict(
+                relevance="unknown",
+                match=None,
+                evidence=[],
+                reason="Numbered level does not establish requested seniority.",
+            )
+        )
+    if title == target:
+        return a.model_copy(update={"match": "direct", "evidence": []})
     direct_pattern = "[ -]+".join(map(re.escape, folded(role).split()))
     if re.search(rf"(?<![\w+#]){direct_pattern}(?![\w+#])", folded(row["title"])) and not re.search(
         rf"{direct_pattern}[ -]+(recruiter|assistant|trainer|instructor|salesperson)\b",
@@ -100,8 +185,8 @@ def verify_match(a: PostingAnalysis, role: str, row: dict) -> PostingAnalysis:
             folded(q),
         )
     ]
-    title_tokens = set(re.findall(r"\w+", folded(row["title"])))
-    role_tokens = set(re.findall(r"\w+", folded(role)))
+    title_tokens = set(re.findall(r"\w+", title))
+    role_tokens = set(re.findall(r"\w+", target))
     close_title = len(title_tokens & role_tokens) >= 2 and role_tokens <= title_tokens
     if (
         a.match == "equivalent"
@@ -162,9 +247,6 @@ def limited_matches(state):
     if request["constraints"] or request["geography"] != "locality":
         return {}
 
-    def canonical(text):
-        return re.sub(r"\bbangalore\b", "bengaluru", folded(text))
-
     city = canonical(request["location"].split(",")[0])
     role = folded(request["role"])
     when = datetime.fromisoformat(state["as_of"])
@@ -198,20 +280,27 @@ def scoped_analyses(state: dict) -> tuple[dict, list[str]]:
         days=max(log["query"]["days"] for log in state["logs"] if not log["error"])
     )
     request = state["request"]
-    location = folded(request["location"]).split(",")[0]
+    location = canonical(request["location"]).split(",")[0]
     results = dict(state["analyses"])
     warnings = set()
     for pid, analysis in results.items():
+        p = state["postings"][pid]
+        if analysis["relevance"] == "unknown" and local_title_match(request, p, analysis["reason"]):
+            results[pid] = analysis = {
+                **analysis,
+                "relevance": "relevant",
+                "match": "direct",
+                "reason": "Occupation title and locality match. The snippet gives limited duty information.",
+            }
         if analysis["relevance"] != "relevant":
             continue
-        p = state["postings"][pid]
         if p["created"] and datetime.fromisoformat(p["created"]) < cutoff:
             reason = "Excluded advertisements older than the approved search window."
             relevance = "irrelevant"
         elif (
             request["geography"] == "locality"
             and re.search(r"\bremote\b", folded(p["title"]))
-            and location not in folded(p["location"] + " " + p["description"])
+            and location not in canonical(p["location"] + " " + p["description"])
             and not any("remote" in folded(c) for c in request["constraints"])
         ):
             reason = "Remote advertisements without clear evidence of the requested locality were marked uncertain."
@@ -240,6 +329,14 @@ def positive(desc, m):
     if key in {"data analysis", "data analytics"} and re.search(
         r"\b(clinical|financial|spatial|geospatial|healthcare|marketing|sales|experimental)\s+$",
         before,
+    ):
+        return False
+    if key in {"c", "r"} and re.match(r"\s*(?:&\s*d\b|suite\b|level\b|grade\b)", after):
+        return False
+    if (
+        key in {"excel", "react", "go", "spark"}
+        and re.search(r"\b(to|who|can|must|will|we|you)\s+$", before)
+        and not re.match(r"\s+(developer|programming|skills|framework|spreadsheets)\b", after)
     ):
         return False
     if key in {"c", "r", "go", "spark", "excel", "react", "git"}:
@@ -419,6 +516,7 @@ def aggregate(
 ) -> MarketMetrics:
     when = datetime.fromisoformat(as_of)
     employers, titles, skills = defaultdict(list), defaultdict(list), defaultdict(list)
+    title_skills = defaultdict(list)
     qualifications = defaultdict(list)
     evidence = defaultdict(dict)
     labels = {}
@@ -449,9 +547,9 @@ def aggregate(
             else "30+ days"
         )
         ages[group].append(pid)
+        names = set()
         if p.description.strip():
             descriptions.append(pid)
-            names = set()
             extras = set()
             for item in mentions(a, p):
                 name = ALIASES.get(folded(item.term), item.term)
@@ -482,7 +580,14 @@ def aggregate(
                 qualifications[name].append(pid)
             for name in sorted(names):
                 skills[name].append(pid)
+        # Keep title-only technology evidence out of description percentages.
+        for match in LEXICON.finditer(p.title):
+            name = ALIASES[folded(match.group())]
+            if name in TITLE_TECH and name not in names and positive(p.title, match):
+                title_skills[name].append(pid)
+                names.add(name)
     return MarketMetrics(
+        title_skills=ranked(title_skills),
         relevant_ids=[p.id for p in relevant],
         analysed=len(analyses),
         unknown=unknown,
